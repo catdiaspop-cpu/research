@@ -345,6 +345,7 @@ export class Engine {
                 depthStoreOp: 'store',
             },
         });
+        pass.setViewport(0, 0, this.canvas.width, this.canvas.height);
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.globalBindGroup);
         for (const obj of this.objects) {

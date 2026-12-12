@@ -179,7 +179,7 @@ const hint = document.getElementById('hint');
 let engine = null;
 const player = {
     pos: new THREE.Vector3(0, EYE_HEIGHT, -28),
-    yaw: 0,
+    yaw: Math.PI,
     pitch: 0,
     vel: new THREE.Vector3(),
     health: START_HEALTH,
@@ -804,7 +804,7 @@ function restartGame() {
     player.pos.set(0, EYE_HEIGHT, -28);
     player.health = START_HEALTH;
     player.vel.set(0, 0, 0);
-    player.yaw = 0; player.pitch = 0;
+    player.yaw = Math.PI; player.pitch = 0;
     player.invulnerableUntil = 0;
     gameOver = false;
     gameStarted = true;
