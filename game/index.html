@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ПАЛАТА 7 — 3D движок демо</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="vignette"></div>
+<div id="grain"></div>
+
+<div id="hud" class="hidden">
+    <div id="crosshair"></div>
+    <div id="statusBar">
+        <div id="healthRow">
+            <span class="label">ЖИЗНЬ</span>
+            <div id="healthTrack"><div id="healthFill"></div></div>
+            <span id="healthText">100%</span>
+        </div>
+        <div id="hint">F — фонарик · M — звук</div>
+        <div id="lightIcon" title="Фонарик">🔦</div>
+    </div>
+</div>
+
+<div id="startOverlay">
+    <div id="startCard">
+        <h1>ПАЛАТА&nbsp;7</h1>
+        <p class="sub">3D демо WebGPU-движка · хоррор</p>
+        <p class="story">Заброшенная больница. Туман, ласточкины гнёзда и монстры. Свет притягивает, тень спасает.</p>
+        <button id="startBtn">НАЧАТЬ ИГРУ</button>
+        <div class="controls">
+            <span><b>W A S D</b> — движение</span>
+            <span><b>Shift</b> — бег</span>
+            <span><b>Mouse</b> — обзор</span>
+            <span><b>F</b> — фонарик</span>
+            <span><b>M</b> — звук</span>
+        </div>
+    </div>
+</div>
+
+<div id="deathOverlay">
+    <div id="deathCard">
+        <h1>ТЕНЬ ЗАБРАЛА ТЕБЯ</h1>
+        <p>Ты умер. Не пробудись.</p>
+        <button id="restartBtn">ЕЩЁ РАЗ</button>
+    </div>
+</div>
+
+<div id="errorOverlay">
+    <div id="errorCard">
+        <h1>⚠ ОШИБКА</h1>
+        <p id="errorText"></p>
+        <p class="small">Это демо требует браузера с WebGPU (Chrome 113+, Edge, Safari 26+).</p>
+    </div>
+</div>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>
