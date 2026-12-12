@@ -23,7 +23,7 @@ export class Engine {
         this.sampler = null;
         this.globalBuffer = null;
         this.globalBindGroup = null;
-        this.whiteTexture = null;
+        this._whiteTexture = null;
         this.objects = []; // {mesh, model:Float32Array, buffer, bindGroup1}
         this.samplerIndex = 0;
     }
@@ -176,14 +176,14 @@ export class Engine {
     }
 
     whiteTexture() {
-        if (this.whiteTexture) return this.whiteTexture;
+        if (this._whiteTexture) return this._whiteTexture;
         const c = document.createElement('canvas');
         c.width = 4; c.height = 4;
         const ctx = c.getContext('2d');
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, 4, 4);
-        this.whiteTexture = this.createTexture(c);
-        return this.whiteTexture;
+        this._whiteTexture = this.createTexture(c);
+        return this._whiteTexture;
     }
 
     // create a GPU texture from a canvas element
