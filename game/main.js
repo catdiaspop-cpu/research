@@ -194,6 +194,11 @@ let gameOver = false;
 let time = 0;
 let lastSpawnMonsters = 0;
 
+const isTouch = window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add('is-touch');
+const touchMove = { x: 0, y: 0 };
+let touchSprint = false;
+
 const lights = [];       // active point lights for shader
 const flickerLights = []; // { light, phase, speed, min, max }
 let currentLightCount = 0;
@@ -431,7 +436,8 @@ document.addEventListener('mousemove', (e) => {
 
 document.addEventListener('pointerlockchange', () => {
     isPointerLocked = document.pointerLockElement === canvas;
-    hint.textContent = isPointerLocked ? '' : 'Нажми F для фонарика · M для звука';
+    if (isTouch) hint.textContent = 'Joystick — движение · Drag — обзор · свет — 🔦';
+    else hint.textContent = isPointerLocked ? '' : 'Нажми F для фонарика · M для звука';
 });
 
 function toggleFlashlight() {
@@ -518,8 +524,10 @@ function update(dt) {
     if (keys['KeyS']) desired.sub(forward);
     if (keys['KeyA']) desired.sub(right);
     if (keys['KeyD']) desired.add(right);
+    if (touchMove.x !== 0) desired.addScaledVector(right, touchMove.x);
+    if (touchMove.y !== 0) desired.addScaledVector(forward, touchMove.y);
     if (desired.lengthSq() > 0) desired.normalize();
-    const speed = (keys['ShiftLeft'] || keys['ShiftRight']) ? 5.2 : 3.0;
+    const speed = (keys['ShiftLeft'] || keys['ShiftRight'] || touchSprint) ? 5.2 : 3.0;
     const targetVel = desired.multiplyScalar(speed);
     player.vel.lerp(targetVel, 1 - Math.exp(-dt * 9));
     player.pos.addScaledVector(player.vel, dt);
@@ -641,6 +649,7 @@ async function bootstrap() {
         engine = await new Engine(canvas).init();
         buildScene();
         spawnMonsters();
+        setupTouchControls();
         resize();
         window.addEventListener('resize', resize);
         wireFlickerLights();
@@ -671,6 +680,101 @@ function wireFlickerLights() {
     addFlickerLight(0, 5.5, 26, { r: 0.85, g: 0.05, b: 0.05 }, 2.0, 10, 20, 16);
 }
 
+
+// ---------- touch controls ----------
+
+const joy = document.getElementById('joystick');
+const knob = document.getElementById('joystickKnob');
+const btnTorch = document.getElementById('btnTorch');
+const btnSprint = document.getElementById('btnSprint');
+
+const joyCfg = { active: false, id: null, max: 52, baseX: 0, baseY: 0 };
+const lookCfg = { active: false, id: null, lastX: 0, lastY: 0 };
+
+function setupTouchControls() {
+    if (!isTouch) return;
+    if (!joy || !knob) return;
+
+    joy.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        joyCfg.active = true;
+        joyCfg.id = e.pointerId;
+        try { joy.setPointerCapture(e.pointerId); } catch (_) {}
+        updateJoystick(e);
+    });
+    joy.addEventListener('pointermove', (e) => {
+        if (!joyCfg.active || e.pointerId !== joyCfg.id) return;
+        updateJoystick(e);
+    });
+    const endJoy = (e) => {
+        if (e.pointerId !== joyCfg.id) return;
+        joyCfg.active = false;
+        joyCfg.id = null;
+        touchMove.x = 0; touchMove.y = 0;
+        knob.style.transform = 'translate(0,0)';
+    };
+    joy.addEventListener('pointerup', endJoy);
+    joy.addEventListener('pointercancel', endJoy);
+
+    function updateJoystick(e) {
+        const rect = joy.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dx = e.clientX - cx;
+        const dy = e.clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        const clamp = Math.min(dist, joyCfg.max);
+        const nx = dx / (dist || 1);
+        const ny = dy / (dist || 1);
+        knob.style.transform = `translate(${nx * clamp}px, ${ny * clamp}px)`;
+        touchMove.x = nx * Math.min(1, dist / joyCfg.max);
+        touchMove.y = -ny * Math.min(1, dist / joyCfg.max);
+    }
+
+    // look: drag on canvas (right 60% of screen)
+    canvas.addEventListener('pointerdown', (e) => {
+        if (!isTouch) return;
+        if (e.pointerType === 'mouse') return;
+        lookCfg.active = true;
+        lookCfg.id = e.pointerId;
+        lookCfg.lastX = e.clientX;
+        lookCfg.lastY = e.clientY;
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    canvas.addEventListener('pointermove', (e) => {
+        if (!lookCfg.active || e.pointerId !== lookCfg.id) return;
+        const dx = e.clientX - lookCfg.lastX;
+        const dy = e.clientY - lookCfg.lastY;
+        lookCfg.lastX = e.clientX;
+        lookCfg.lastY = e.clientY;
+        player.yaw -= dx * 0.0055;
+        player.pitch -= dy * 0.0055;
+        player.pitch = Math.max(-1.05, Math.min(1.05, player.pitch));
+    });
+    const endLook = (e) => {
+        if (e.pointerId !== lookCfg.id) return;
+        lookCfg.active = false;
+        lookCfg.id = null;
+    };
+    canvas.addEventListener('pointerup', endLook);
+    canvas.addEventListener('pointercancel', endLook);
+
+    if (btnTorch) {
+        btnTorch.addEventListener('click', (e) => {
+            e.preventDefault();
+            toggleFlashlight();
+            btnTorch.classList.toggle('on', player.flashlight);
+        });
+    }
+    if (btnSprint) {
+        btnSprint.addEventListener('click', (e) => {
+            e.preventDefault();
+            touchSprint = !touchSprint;
+            btnSprint.classList.toggle('active', touchSprint);
+        });
+    }
+}
+
 // ---------- start/restart ----------
 
 startBtn.addEventListener('click', startGame);
@@ -683,7 +787,9 @@ function startGame() {
     overlay.style.display = 'none';
     hud.classList.remove('hidden');
     deathOverlay.classList.remove('show');
-    canvas.requestPointerLock?.();
+    if (isTouch) hint.textContent = '';
+    else hint.textContent = '';
+    if (!isTouch) canvas.requestPointerLock?.();
 }
 
 function resetMonsters() {
@@ -704,7 +810,7 @@ function restartGame() {
     gameStarted = true;
     resetMonsters();
     deathOverlay.classList.remove('show');
-    canvas.requestPointerLock?.();
+    if (!isTouch) canvas.requestPointerLock?.();
 }
 
 // ---------- audio ----------

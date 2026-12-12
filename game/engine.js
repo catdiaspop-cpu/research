@@ -90,7 +90,7 @@ export class Engine {
             format: 'depth24plus',
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
-        this.depthView = this.device.createTextureView(this.depthTexture);
+        this.depthView = this.depthTexture.createView();
     }
 
     _createPipeline() {
@@ -277,7 +277,7 @@ export class Engine {
         this.device.queue.writeBuffer(idxBuf, 0, indices);
 
         const finalTexture = texture || this.whiteTexture();
-        const meshTexView = this.device.createTextureView(finalTexture);
+        const meshTexView = finalTexture.createView();
 
         const modelBuffer = this.device.createBuffer({
             size: MESH_BYTES,

@@ -12,6 +12,10 @@ html, body {
     color: var(--bone);
     font-family: 'Segoe UI', system-ui, sans-serif;
     overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
 }
 
 #game {
@@ -220,4 +224,71 @@ body.shake #game { animation: shake 0.18s ease-in-out; }
 @media (max-width: 640px) {
     #startCard h1, #deathCard h1 { font-size: 32px; }
     #healthTrack { width: 160px; }
+}
+
+/* ---------- touch controls ---------- */
+.touch-only { display: none; }
+body.is-touch .touch-only { display: block; }
+#game { touch-action: none; }
+#touchUI { position: fixed; inset: 0; pointer-events: none; z-index: 15; }
+#joystick {
+    position: absolute;
+    left: 24px;
+    bottom: 46px;
+    width: 128px;
+    height: 128px;
+    border-radius: 50%;
+    background: rgba(216,210,197,0.08);
+    border: 1px solid rgba(216,210,197,0.28);
+    pointer-events: auto;
+    touch-action: none;
+}
+#joystickKnob {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 54px;
+    height: 54px;
+    margin-left: -27px;
+    margin-top: -27px;
+    border-radius: 50%;
+    background: rgba(216,210,197,0.25);
+    box-shadow: 0 0 18px rgba(0,0,0,0.6);
+    pointer-events: none;
+}
+#touchButtons {
+    position: absolute;
+    right: 22px;
+    bottom: 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    pointer-events: auto;
+}
+#touchButtons button {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    font-size: 26px;
+    letter-spacing: 0;
+    padding: 0;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.6);
+    background: rgba(14,12,12,0.62);
+    border: 1px solid rgba(216,210,197,0.3);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+}
+#touchButtons button.active, #btnTorch.on {
+    background: linear-gradient(180deg, #6e1116, #42080c);
+    border-color: rgba(216,210,197,0.55);
+}
+#hud.hidden { display: none; }
+#hud {
+    /* show a larger touch-friendly health row on small screens */
+}
+@media (max-width: 768px) {
+    #healthTrack { width: 130px; height: 16px; }
+    .label { font-size: 9px; letter-spacing: 0.18em; }
+    #hint { font-size: 11px; bottom: 26%; }
+    #lightIcon { font-size: 18px; }
 }

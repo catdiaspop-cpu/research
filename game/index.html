@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>ПАЛАТА 7 — 3D движок демо</title>
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
@@ -15,6 +15,14 @@
 </head>
 <body>
 <canvas id="game"></canvas>
+
+<div id="touchUI">
+    <div id="joystick" class="touch-only"><div id="joystickKnob"></div></div>
+    <div id="touchButtons" class="touch-only">
+        <button id="btnSprint" aria-label="Бег">🏃</button>
+        <button id="btnTorch" aria-label="Фонарик">🔦</button>
+    </div>
+</div>
 
 <div id="vignette"></div>
 <div id="grain"></div>
