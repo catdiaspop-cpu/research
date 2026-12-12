@@ -503,7 +503,7 @@ function loop(ts) {
     const dt = Math.min(0.05, (ts - prevTs) / 1000 || 0.016);
     prevTs = ts;
     time += dt;
-    if (gameStarted && !gameOver) update(dt);
+    if (gameStarted && !gameOver) updateSafe(dt);
     updateFlicker(dt);
     draw();
 }
@@ -513,6 +513,10 @@ function updateFlicker(dt) {
         f.phase += dt * f.speed;
         f.light.pointIntensity = f.min + (f.max - f.min) * (0.5 + 0.5 * Math.sin(f.phase * 23 + Math.sin(f.phase * 3.7)));
     }
+}
+
+function updateSafe(dt) {
+    try { update(dt); } catch (err) { showFatalError(err); console.error('update()', err); }
 }
 
 function update(dt) {
@@ -597,7 +601,30 @@ function damageFlash() {
 
 // ---------- draw ----------
 
+function showFatalError(err) {
+    try {
+        const el = document.createElement('div');
+        el.id = 'fatalError';
+        el.style.cssText = 'position:fixed;inset:0;z-index:999;background:#180a08cc;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#ffd9d9;font:13px/1.5 monospace';
+        el.innerHTML = '<div><h2 style="color:#ff6b6b;letter-spacing:.2em">ОШИБКА RENDER</h2><pre style="max-width:640px;white-space:pre-wrap;text-align:left;font-size:11px;max-height:60vh;overflow:auto">' + escapeHtml((err && err.stack) || String(err)) + '</pre></div>';
+        if (!document.getElementById('fatalError')) document.body.appendChild(el);
+    } catch (_) {}
+}
+
+function escapeHtml(s) {
+    return String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
 function draw() {
+    try {
+        drawInner();
+    } catch (err) {
+        showFatalError(err);
+        console.error('draw()', err);
+    }
+}
+
+function drawInner() {
     const { view, proj, camera } = computeFrame();
 
     const lightList = [];
@@ -655,6 +682,7 @@ async function bootstrap() {
         wireFlickerLights();
         requestAnimationFrame(loop);
     } catch (err) {
+        showFatalError(err);
         document.getElementById('errorOverlay').style.display = 'block';
         document.getElementById('errorText').textContent = err.message || String(err);
         console.error('Failed to start engine:', err);
@@ -865,3 +893,7 @@ bootstrap();
 
 // convenience for debug
 window._game = { player, monsters, engine, spawnMonsters, restartGame };
+
+window.addEventListener('error', (e) => {
+    showFatalError(new Error(e.message + '\n' + (e.filename || '') + ':' + (e.lineno || '')));
+});
