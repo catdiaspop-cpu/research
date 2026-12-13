@@ -104,7 +104,7 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
             let intensity = globals.lights[i].pos.w;
             let radius = max(globals.lights[i].color.w, 0.01);
             let atten = intensity / (1.0 + 0.25 * dist * dist);
-            let edgeFade = clamp(1.0 - dist / radius, 0.0, 1.0);
+            let edgeFade = smoothstep(0.0, 1.0, 1.0 - dist / radius);
             radiance += globals.lights[i].color.rgb * atten * ndl * edgeFade;
         }
     }

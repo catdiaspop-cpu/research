@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { Engine, WebGLEngine } from './engine.js';
 
-const VERSION = 'v0.4.0';
+const VERSION = 'v0.5.0';
 const ID16 = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
 // ---------- procedural textures ----------
@@ -498,6 +498,10 @@ function collide(pos, radius) {
 // ---------- game loop ----------
 
 let prevTs = 0;
+let qualityScale = 1;
+let qualityAccum = 0;
+let qualityFrames = 0;
+let qualityTimer = 0;
 
 function loop(ts) {
     requestAnimationFrame(loop);
@@ -506,6 +510,25 @@ function loop(ts) {
     time += dt;
     if (gameStarted && !gameOver) updateSafe(dt);
     updateFlicker(dt);
+
+    // adaptive resolution: keep the raster at full scale when we have headroom,
+    // drop to 0.5x when frames are slow (self-heals both fast and slow devices)
+    if (engine && engine.setQuality) {
+        qualityAccum += dt;
+        qualityFrames++;
+        qualityTimer += dt;
+        if (qualityTimer >= 1.2) {
+            const avg = qualityAccum / Math.max(1, qualityFrames);
+            qualityAccum = 0; qualityFrames = 0; qualityTimer = 0;
+            if (avg > 0.028 && qualityScale > 0.5) {
+                qualityScale = Math.max(0.5, qualityScale - 0.2);
+            } else if (avg < 0.017 && qualityScale < 1) {
+                qualityScale = Math.min(1, qualityScale + 0.15);
+            }
+            engine.setQuality(qualityScale);
+        }
+    }
+
     draw();
 }
 

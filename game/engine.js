@@ -47,6 +47,7 @@ export class Engine {
         this.msDepthTexture = null;
         this.msColorView = null;
         this.msDepthView = null;
+        this._qualityScale = 1; // adaptive raster scale: 1 = full, clamped in setQuality()
     }
 
     async init() {
@@ -77,10 +78,18 @@ export class Engine {
         return this;
     }
 
+    setQuality(scale) {
+        const next = Math.max(0.5, Math.min(1, scale));
+        if (Math.abs(next - this._qualityScale) < 0.01) return;
+        this._qualityScale = next;
+        this.resize();
+    }
+
     resize() {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const width = Math.max(1, Math.floor(this.canvas.clientWidth * dpr));
-        const height = Math.max(1, Math.floor(this.canvas.clientHeight * dpr));
+        const scale = this._qualityScale || 1;
+        const width = Math.max(1, Math.floor(this.canvas.clientWidth * dpr * scale));
+        const height = Math.max(1, Math.floor(this.canvas.clientHeight * dpr * scale));
         if (this.canvas.width !== width || this.canvas.height !== height) {
             this.canvas.width = width;
             this.canvas.height = height;
@@ -387,6 +396,7 @@ export class WebGLEngine {
         this._lights = [];
         this._ambient = null;
         this._textureCache = new Map();
+        this._qualityScale = 1;
     }
 
     async init() {
@@ -417,9 +427,16 @@ export class WebGLEngine {
         return this;
     }
 
+    setQuality(scale) {
+        const next = Math.max(0.5, Math.min(1, scale));
+        if (Math.abs(next - this._qualityScale) < 0.01) return;
+        this._qualityScale = next;
+        this.resize();
+    }
+
     resize() {
         if (!this._renderer) return;
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2) * (this._qualityScale || 1);
         this._renderer.setPixelRatio(dpr);
         const w = Math.max(1, this.canvas.clientWidth);
         const h = Math.max(1, this.canvas.clientHeight);
