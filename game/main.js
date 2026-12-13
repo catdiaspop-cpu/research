@@ -3,9 +3,9 @@
 // wandering the halls. Fully local, no network resources.
 
 import * as THREE from 'three';
-import { Engine } from './engine.js';
+import { Engine, WebGLEngine } from './engine.js';
 
-const VERSION = 'v0.3.1';
+const VERSION = 'v0.4.0';
 const ID16 = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
 // ---------- procedural textures ----------
@@ -623,10 +623,30 @@ function escapeHtml(s) {
     return String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
-function draw() {
+async function draw() {
+    if (!engine) return;
     try {
         drawInner();
     } catch (err) {
+        if (engine.isWebGPU) {
+            // WebGPU init passed but rendering failed (e.g. WebKit/iOS Safari).
+            // Rebuild the scene on the WebGL fallback instead of showing a dead screen.
+            console.warn('WebGPU render failed — rebuilding scene on WebGL:', err);
+            try {
+                const oldObjects = engine.objects;
+                const fb = new WebGLEngine(canvas);
+                await fb.init();
+                fb.rebuildFrom(oldObjects);
+                for (const obj of fb.objects) fb.setMeshModel(obj, obj.model || ID16);
+                engine = fb;
+                setWebGLMode(true);
+                return;
+            } catch (fallbackErr) {
+                showFatalError(fallbackErr);
+                console.error('WebGL fallback also failed:', fallbackErr);
+                return;
+            }
+        }
         showFatalError(err);
         console.error('draw()', err);
     }
@@ -679,22 +699,52 @@ function drawInner() {
 
 // ---------- engine wiring ----------
 
+let webGLMode = false;
+
+function setWebGLMode(on) {
+    if (on === webGLMode) return;
+    webGLMode = on;
+    document.querySelectorAll('.webglTag').forEach((el) => el.remove());
+    if (!on) return;
+    const tag = document.createElement('span');
+    tag.className = 'webglTag';
+    tag.style.cssText = 'padding:3px 10px;margin-left:8px;border-radius:4px;background:#3b2f14;color:#e8c96a;font-size:10px;letter-spacing:.2em;text-transform:uppercase';
+    tag.textContent = 'WebGL режим';
+    const startLine = document.querySelector('.versionLine');
+    if (startLine) startLine.appendChild(tag);
+    const badge = document.getElementById('versionBadge');
+    if (badge) {
+        const tag2 = document.createElement('span');
+        tag2.className = 'webglTag';
+        tag2.style.cssText = 'color:#e8c96a;margin-left:6px';
+        tag2.textContent = '· WebGL';
+        badge.appendChild(tag2);
+    }
+}
+
 async function bootstrap() {
     try {
         engine = await new Engine(canvas).init();
-        buildScene();
-        spawnMonsters();
-        setupTouchControls();
-        resize();
-        window.addEventListener('resize', resize);
-        wireFlickerLights();
-        requestAnimationFrame(loop);
     } catch (err) {
-        showFatalError(err);
-        document.getElementById('errorOverlay').style.display = 'block';
-        document.getElementById('errorText').textContent = err.message || String(err);
-        console.error('Failed to start engine:', err);
+        console.warn('WebGPU unavailable — falling back to WebGL:', err);
+        try {
+            engine = await new WebGLEngine(canvas).init();
+            setWebGLMode(true);
+        } catch (fallbackErr) {
+            showFatalError(fallbackErr);
+            document.getElementById('errorOverlay').style.display = 'block';
+            document.getElementById('errorText').textContent = fallbackErr.message || String(fallbackErr);
+            console.error('Failed to start engine:', fallbackErr);
+            return;
+        }
     }
+    buildScene();
+    spawnMonsters();
+    setupTouchControls();
+    resize();
+    window.addEventListener('resize', resize);
+    wireFlickerLights();
+    requestAnimationFrame(loop);
 }
 
 function resize() {

@@ -27,7 +27,7 @@ assert(!/src="https?:\/\//.test(html), 'no external scripts');
 assert(!/link rel="stylesheet" href="https?:\/\//.test(html), 'no external stylesheets');
 
 const main = readFileSync(join(root, 'game/main.js'), 'utf8');
-assert(main.includes('import { Engine }'), 'main.js imports Engine');
+assert(main.includes('import { Engine'), 'main.js imports Engine');
 assert(main.includes('navigator.gpu') || main.includes('WebGPU'), 'engine references WebGPU');
 
 const engine = readFileSync(join(root, 'game/engine.js'), 'utf8');
@@ -36,5 +36,13 @@ assert(engine.includes('createRenderPipeline'), 'engine creates render pipeline'
 const shaders = readFileSync(join(root, 'game/shaders.js'), 'utf8');
 assert(shaders.includes('@vertex') && shaders.includes('@fragment'), 'shaders declare vertex and fragment functions');
 assert(shaders.includes('struct Globals'), 'shaders define Globals uniform');
+
+// WebGL fallback (must exist: engine runs anywhere via any three.js-capable browser)
+const engine2 = engine;
+for (const tok of ['WebGLEngine', 'rebuildFrom', 'createTexture', 'setGlobals', 'isWebGPU']) {
+    assert(engine2.includes(tok), `engine includes ${tok}`);
+}
+assert(!/pass\.setViewport/.test(engine2), 'no explicit setViewport (throws on WebKit/iOS Safari)');
+assert(engine2.includes('RENDER_ATTACHMENT_OPTIONALLY_SAMPLED'), 'MSAA render targets (best effort)');
 
 console.log('\nSmoke tests passed.');
