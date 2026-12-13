@@ -70,6 +70,10 @@ export class Engine {
         this._createGlobals();
         this.configureSurface();
         this.resize();
+        // Probe: actually render one frame. If WebGPU crashes on this browser
+        // (e.g. WebKit/iOS Safari), bail out here so main.js can fall back to
+        // the WebGL engine instead of showing a broken screen.
+        this.render();
         return this;
     }
 

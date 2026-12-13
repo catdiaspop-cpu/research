@@ -623,32 +623,36 @@ function escapeHtml(s) {
     return String(s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
+let fallbackInFlight = false;
+
 async function draw() {
-    if (!engine) return;
+    if (!engine || fallbackInFlight) return;
     try {
         drawInner();
     } catch (err) {
-        if (engine.isWebGPU) {
-            // WebGPU init passed but rendering failed (e.g. WebKit/iOS Safari).
-            // Rebuild the scene on the WebGL fallback instead of showing a dead screen.
-            console.warn('WebGPU render failed — rebuilding scene on WebGL:', err);
-            try {
-                const oldObjects = engine.objects;
-                const fb = new WebGLEngine(canvas);
-                await fb.init();
-                fb.rebuildFrom(oldObjects);
-                for (const obj of fb.objects) fb.setMeshModel(obj, obj.model || ID16);
-                engine = fb;
-                setWebGLMode(true);
-                return;
-            } catch (fallbackErr) {
-                showFatalError(fallbackErr);
-                console.error('WebGL fallback also failed:', fallbackErr);
-                return;
-            }
+        if (!engine.isWebGPU) {
+            showFatalError(err);
+            console.error('draw()', err);
+            return;
         }
-        showFatalError(err);
-        console.error('draw()', err);
+        // WebGPU init passed but rendering failed (e.g. WebKit/iOS Safari).
+        // Rebuild the scene on the WebGL fallback instead of a black screen.
+        fallbackInFlight = true;
+        console.warn('WebGPU render failed — rebuilding scene on WebGL:', err);
+        try {
+            const oldObjects = engine.objects;
+            const fb = new WebGLEngine(canvas);
+            await fb.init();
+            fb.rebuildFrom(oldObjects);
+            for (const obj of fb.objects) fb.setMeshModel(obj, obj.model || ID16);
+            engine = fb;
+            setWebGLMode(true);
+        } catch (fallbackErr) {
+            showFatalError(fallbackErr);
+            console.error('WebGL fallback also failed:', fallbackErr);
+        } finally {
+            fallbackInFlight = false;
+        }
     }
 }
 
