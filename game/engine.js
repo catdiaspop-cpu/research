@@ -26,6 +26,11 @@ export class Engine {
         this._whiteTexture = null;
         this.objects = []; // {mesh, model:Float32Array, buffer, bindGroup1}
         this.samplerIndex = 0;
+        this.msSampleCount = 1; // 1 = no MSAA (fallback)
+        this.msColorTexture = null;
+        this.msDepthTexture = null;
+        this.msColorView = null;
+        this.msDepthView = null;
     }
 
     async init() {
@@ -77,20 +82,71 @@ export class Engine {
             alphaMode: 'opaque',
         });
         this._format = format;
-        this._createDepth();
+        this._createMsTargets();
     }
 
-    _createDepth() {
+    // Create (or re-create) render targets:
+    // - plain single-sample depth view (always, used by the non-MSAA path)
+    // - multisampled color + depth views (auto-resolved into the swapchain;
+    //   best-effort, falls back to plain when MSAA is unsupported)
+    _createMsTargets() {
         const w = this.canvas.width;
         const h = this.canvas.height;
-        if (this.depthTexture && this.depthTexture.width === w && this.depthTexture.height === h) return;
-        if (this.depthTexture) this.depthTexture.destroy();
+        if (w < 1 || h < 1) return;
+
+        const oldColor = this.msColorTexture;
+        const oldDepthMs = this.msDepthTexture;
+        const oldDepth = this.depthTexture;
+
+        // plain depth (always)
         this.depthTexture = this.device.createTexture({
             size: [w, h],
             format: 'depth24plus',
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
         this.depthView = this.depthTexture.createView();
+
+        // MSAA color + depth (best effort)
+        this.msSampleCount = 1;
+        this.msColorTexture = null;
+        this.msColorView = null;
+        this.msDepthTexture = null;
+        this.msDepthView = null;
+        for (const cand of [4, 2]) {
+            let ct = null, dt = null, colorOk = false, depthOk = false;
+            try {
+                ct = this.device.createTexture({
+                    size: [w, h],
+                    format: this._format || 'bgra8unorm',
+                    sampleCount: cand,
+                    usage: GPUTextureUsage.RENDER_ATTACHMENT_OPTIONALLY_SAMPLED,
+                });
+                colorOk = true;
+            } catch (_) { /* unsupported */ }
+            try {
+                dt = this.device.createTexture({
+                    size: [w, h],
+                    format: 'depth24plus',
+                    sampleCount: cand,
+                    usage: GPUTextureUsage.RENDER_ATTACHMENT_OPTIONALLY_SAMPLED,
+                });
+                depthOk = true;
+            } catch (_) { /* unsupported */ }
+            if (colorOk && depthOk) {
+                this.msSampleCount = cand;
+                this.msColorTexture = ct;
+                this.msColorView = ct.createView({ samples: cand });
+                this.msDepthTexture = dt;
+                this.msDepthView = dt.createView({ samples: cand });
+                break;
+            }
+            if (colorOk) ct.destroy();
+            if (depthOk) dt.destroy();
+        }
+
+        if (oldColor) oldColor.destroy();
+        if (oldDepthMs) oldDepthMs.destroy();
+        if (oldDepth) oldDepth.destroy();
     }
 
     _createPipeline() {
@@ -330,38 +386,53 @@ export class Engine {
     }
 
     render() {
-        const texture = this.context.getCurrentTexture();
-        const textureView = texture.createView();
-        const encoder = this.device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({
-            colorAttachments: [{
-                view: textureView,
-                clearValue: { r: 0.012, g: 0.010, b: 0.009, a: 1.0 },
-                loadOp: 'clear',
-                storeOp: 'store',
-            }],
-            depthStencilAttachment: {
-                view: this.depthView,
-                depthLoadOp: 'clear',
-                depthStoreOp: 'store',
-            },
-        });
-        pass.setViewport(0, 0, texture.width, texture.height);
-        pass.setPipeline(this.pipeline);
-        pass.setBindGroup(0, this.globalBindGroup);
-        for (const obj of this.objects) {
-            if (!obj.visible) continue;
-            pass.setBindGroup(1, obj.bindGroup1);
-            pass.setBindGroup(2, obj.bindGroup2);
-            pass.setVertexBuffer(0, obj.posBuf);
-            pass.setVertexBuffer(1, obj.nrmBuf);
-            pass.setVertexBuffer(2, obj.uvBuf);
-            pass.setIndexBuffer(obj.idxBuf, 'uint32');
-            pass.drawIndexed(obj.indexCount);
+        if (!this.context) return;
+        const msWanted = this.msSampleCount > 1 && !!this.msColorView;
+        const attempts = msWanted ? [{ ms: true }, { ms: false }] : [{ ms: false }];
+        let lastErr = null;
+        for (const { ms } of attempts) {
+            const texture = this.context.getCurrentTexture();
+            const textureView = texture.createView();
+            const encoder = this.device.createCommandEncoder();
+            const clearColor = { r: 0.012, g: 0.010, b: 0.009, a: 1.0 };
+            const colorAttachment = ms
+                ? { view: this.msColorView, resolveTarget: textureView, clearValue: clearColor, loadOp: 'clear', storeOp: 'store' }
+                : { view: textureView, clearValue: clearColor, loadOp: 'clear', storeOp: 'store' };
+            const depthView = ms ? this.msDepthView : this.depthView;
+            try {
+                // NOTE: no setViewport() call — the default viewport covers the
+                // full render area, and calling it explicitly throws on WebKit/iOS Safari.
+                const pass = encoder.beginRenderPass({
+                    colorAttachments: [colorAttachment],
+                    depthStencilAttachment: depthView ? {
+                        view: depthView,
+                        depthLoadOp: 'clear',
+                        depthStoreOp: 'store',
+                    } : undefined,
+                });
+                pass.setPipeline(this.pipeline);
+                pass.setBindGroup(0, this.globalBindGroup);
+                for (const obj of this.objects) {
+                    if (!obj.visible) continue;
+                    pass.setBindGroup(1, obj.bindGroup1);
+                    pass.setBindGroup(2, obj.bindGroup2);
+                    pass.setVertexBuffer(0, obj.posBuf);
+                    pass.setVertexBuffer(1, obj.nrmBuf);
+                    pass.setVertexBuffer(2, obj.uvBuf);
+                    pass.setIndexBuffer(obj.idxBuf, 'uint32');
+                    pass.drawIndexed(obj.indexCount);
+                }
+                pass.end();
+                this.device.queue.submit([encoder.finish()]);
+                return; // success
+            } catch (err) {
+                lastErr = err;
+                console.error('render pass failed (ms =', ms, ')', err);
+            }
         }
-        pass.end();
-        this.device.queue.submit([encoder.finish()]);
+        if (lastErr) throw lastErr;
     }
+
 }
 
 export { pad32 };

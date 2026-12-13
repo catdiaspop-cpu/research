@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 
-const VERSION = 'v0.3.0';
+const VERSION = 'v0.3.1';
 const ID16 = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
 // ---------- procedural textures ----------
@@ -607,7 +607,14 @@ function showFatalError(err) {
         const el = document.createElement('div');
         el.id = 'fatalError';
         el.style.cssText = 'position:fixed;inset:0;z-index:999;background:#180a08cc;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#ffd9d9;font:13px/1.5 monospace';
-        el.innerHTML = '<div><h2 style="color:#ff6b6b;letter-spacing:.2em">ОШИБКА RENDER</h2><pre style="max-width:640px;white-space:pre-wrap;text-align:left;font-size:11px;max-height:60vh;overflow:auto">' + escapeHtml((err && err.stack) || String(err)) + '</pre></div>';
+        const name = (err && err.name) || 'Error';
+        const message = (err && err.message) || String(err);
+        const summary = name + ': ' + message;
+        const stack = (err && err.stack) || String(err);
+        el.innerHTML = '<div><h2 style="color:#ff6b6b;letter-spacing:.2em">ОШИБКА RENDER</h2>'
+            + '<div style="font-size:15px;font-weight:600;margin:10px 0 6px;color:#ff9d9d">' + escapeHtml(summary) + '</div>'
+            + '<div style="font-size:10px;color:#caa;margin-bottom:8px">версия ' + VERSION + '</div>'
+            + '<pre style="max-width:640px;white-space:pre-wrap;text-align:left;font-size:10px;max-height:50vh;overflow:auto">' + escapeHtml(stack) + '</pre></div>';
         if (!document.getElementById('fatalError')) document.body.appendChild(el);
     } catch (_) {}
 }
