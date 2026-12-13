@@ -1,0 +1,22 @@
+name: Verify game files
+
+on:
+  push:
+    branches: [arena/47ff5377-research, main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check module syntax
+        run: |
+          node --check game/main.js
+          node --check game/engine.js
+          node --check game/shaders.js
+      - name: Smoke checks
+        run: node tests/smoke.mjs

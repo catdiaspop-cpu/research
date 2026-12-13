@@ -1,0 +1,29 @@
+{
+  "name": "pandoras-box",
+  "version": "0.1.0",
+  "description": "ПАЛАТА 7 — WebGPU 3D demo engine + horror scene",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "serve": "python3 -m http.server 8080 --bind 0.0.0.0",
+    "test": "node tests/smoke.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catdiaspop-cpu/research.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/catdiaspop-cpu/research/issues"
+  },
+  "homepage": "https://github.com/catdiaspop-cpu/research#readme",
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "private": true,
+  "type": "module"
+}
