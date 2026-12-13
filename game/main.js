@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { Engine } from './engine.js';
 
+const VERSION = 'v0.3.0';
 const ID16 = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
 // ---------- procedural textures ----------
@@ -888,6 +889,9 @@ function toggleMute() {
 
 // hook start button to audio
 startBtn.addEventListener('click', () => AudioEngine.start());
+
+const versionText = document.getElementById('versionText');
+if (versionText) versionText.textContent = VERSION;
 
 bootstrap();
 

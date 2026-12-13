@@ -292,3 +292,17 @@ body.is-touch .touch-only { display: block; }
     #hint { font-size: 11px; bottom: 26%; }
     #lightIcon { font-size: 18px; }
 }
+
+/* version badge */
+#versionBadge {
+    position: fixed;
+    bottom: 12px;
+    right: 14px;
+    z-index: 12;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    color: rgba(216,210,197,0.45);
+    text-shadow: 0 1px 3px #000;
+    pointer-events: none;
+    font-weight: 600;
+}
