@@ -109,15 +109,35 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
         }
     }
 
+    // specular highlight: sharper, warmer — sells "shiny wet stone/glass"
+    let viewDir = normalize(globals.camera_pos.xyz - in.world_pos);
+    let spec = vec3<f32>(0.0);
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        if (i < globals.light_count) {
+            let lightPos = globals.lights[i].pos.xyz;
+            let lightDir = lightPos - in.world_pos;
+            let dist = length(lightDir) + 0.001;
+            let halfDir = normalize(lightDir / dist + viewDir);
+            let specPow = 32.0;
+            let specLight = globals.lights[i].color.rgb * globals.lights[i].pos.w
+                / (1.0 + 0.25 * dist * dist);
+            spec += specLight * pow(max(dot(N, halfDir), 0.0), specPow);
+        }
+    }
+
     let tex = textureSample(albedoTex, albedoSampler, in.uv).rgb;
     let albedo = tex * mesh.color.rgb;
-    var color = albedo * radiance + mesh.emissive.rgb;
+    var color = albedo * radiance + mesh.emissive.rgb * 1.5 + spec * 0.35;
 
     // distance fog toward a dark warm-gray
     let dist = length(globals.camera_pos.xyz - in.world_pos);
     let fog = smoothstep(6.0, 46.0, dist);
     let fogColor = vec3<f32>(0.012, 0.010, 0.009);
     color = mix(color, fogColor, clamp(fog, 0.0, 1.0));
+
+    // filmic-ish tone mapping: keep highlights, crush shadows gently
+    color = color / (1.0 + color);
+    color = pow(color, vec3<f32>(0.82));
 
     return vec4<f32>(color, 1.0);
 }

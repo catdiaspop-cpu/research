@@ -407,14 +407,20 @@ export class WebGLEngine {
         });
         this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
         this._renderer.setClearColor(0x030202, 1);
+        // film-style tone mapping + correct color pipeline — the "cinematic" look
+        this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+        this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this._renderer.toneMappingExposure = 1.25;
 
         this._scene = new THREE.Scene();
-        this._scene.fog = new THREE.Fog(0x030202, 6, 46);
+        this._scene.fog = new THREE.Fog(0x040302, 5, 44);
         this._camera = new THREE.PerspectiveCamera(70, 1, 0.1, 120);
         this._camera.position.set(0, 1.65, -28);
 
-        // lights: 8 point light slots matching the WebGPU light array
-        this._ambient = new THREE.AmbientLight(0x3a3630, 0.6);
+        // world ambient: cool ceiling + warm floor + low intensity — never flat 0
+        this._hemi = new THREE.HemisphereLight(0x39424f, 0x241f1a, 0.85);
+        this._scene.add(this._hemi);
+        this._ambient = new THREE.AmbientLight(0x2a2622, 0.35);
         this._scene.add(this._ambient);
         for (let i = 0; i < 8; i++) {
             const l = new THREE.PointLight(0xffffff, 0, 0, 0);
@@ -486,9 +492,12 @@ export class WebGLEngine {
         if (geo.indices && geo.indices.length) geometry.setIndex(new THREE.BufferAttribute(geo.indices, 1));
 
         const map = obj._texture ? this._threeTexture(obj._texture) : null;
-        const material = new THREE.MeshLambertMaterial({
+        const material = new THREE.MeshStandardMaterial({
             color: new THREE.Color(obj.color[0], obj.color[1], obj.color[2]),
             emissive: new THREE.Color(obj.emissive[0], obj.emissive[1], obj.emissive[2]),
+            emissiveIntensity: 1.6,
+            roughness: 0.82,
+            metalness: 0.06,
             map,
             side: THREE.FrontSide,
             fog: true,
@@ -549,7 +558,7 @@ export class WebGLEngine {
     _lightIntensity(l) {
         // approximate the shader's attenuation in three.js light units
         const i = l.intensity || 0;
-        return Math.min(22, Math.max(0, i * 0.35));
+        return Math.min(26, Math.max(0, i * 0.5));
     }
 
     setGlobals({ view, proj, camera, time, lights }) {

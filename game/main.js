@@ -54,6 +54,32 @@ function tileFloor(ctx, size) {
         ctx.lineWidth = 2 + Math.random() * 4;
         ctx.stroke();
     }
+    // cracks: sharp, thin, branching
+    for (let g = 0; g < 8; g++) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        let x = Math.random() * size;
+        let y = Math.random() * size;
+        ctx.moveTo(x, y);
+        for (let j = 0; j < 5; j++) {
+            x += (Math.random() - 0.5) * 40;
+            y += Math.random() * 30;
+            ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+    }
+    // scattered grime stains (dark wet puddles)
+    for (let g = 0; g < 10; g++) {
+        const x = Math.random() * size;
+        const y = Math.random() * size;
+        const r = 12 + Math.random() * 45;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+        grad.addColorStop(0, 'rgba(8,6,4,0.5)');
+        grad.addColorStop(1, 'rgba(8,6,4,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
 }
 
 function plasterWall(ctx, size) {
@@ -81,6 +107,27 @@ function plasterWall(ctx, size) {
     g.addColorStop(1, 'rgba(8,5,4,0.85)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
+    // peeling paint spots (bright under-layer peeking through)
+    for (let g = 0; g < 6; g++) {
+        const x = Math.random() * size;
+        const y = Math.random() * size * 0.7;
+        const r = 8 + Math.random() * 28;
+        ctx.fillStyle = 'rgba(198,190,170,0.28)';
+        ctx.beginPath();
+        ctx.ellipse(x, y, r, r * 0.55, Math.random() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    // grime spots lower half
+    for (let g = 0; g < 14; g++) {
+        const x = Math.random() * size;
+        const y = size * 0.5 + Math.random() * size * 0.5;
+        const r = 6 + Math.random() * 22;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+        grad.addColorStop(0, 'rgba(10,7,5,0.45)');
+        grad.addColorStop(1, 'rgba(10,7,5,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
 }
 
 function ceilingTexture(ctx, size) {
@@ -111,6 +158,22 @@ function brickTexture(ctx, size) {
     }
     ctx.fillStyle = 'rgba(0,0,0,0.25)';
     ctx.fillRect(0, size * 0.75, size, size * 0.25);
+    // per-brick noise
+    for (let i = 0; i < 400; i++) {
+        const v = Math.random();
+        ctx.fillStyle = `rgba(0,0,0,${(0.1 + Math.random() * 0.25).toFixed(3)})`;
+        ctx.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 4, 1 + Math.random() * 4);
+    }
+    // water drip lines
+    for (let g = 0; g < 8; g++) {
+        const x = Math.random() * size;
+        const w = 3 + Math.random() * 8;
+        const grad = ctx.createLinearGradient(x, 0, x, size);
+        grad.addColorStop(0, 'rgba(15,10,8,0)');
+        grad.addColorStop(1, 'rgba(15,10,8,0.55)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, 0, w, size);
+    }
 }
 
 function posterTexture(ctx, size) {
