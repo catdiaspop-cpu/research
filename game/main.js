@@ -892,6 +892,8 @@ startBtn.addEventListener('click', () => AudioEngine.start());
 
 const versionText = document.getElementById('versionText');
 if (versionText) versionText.textContent = VERSION;
+const startVersionText = document.getElementById('startVersionText');
+if (startVersionText) startVersionText.textContent = VERSION;
 
 bootstrap();
 

@@ -306,3 +306,11 @@ body.is-touch .touch-only { display: block; }
     pointer-events: none;
     font-weight: 600;
 }
+
+.versionLine {
+    margin-top: 22px;
+    font-size: 11px;
+    letter-spacing: 0.25em;
+    color: rgba(216,210,197,0.4);
+    text-transform: uppercase;
+}

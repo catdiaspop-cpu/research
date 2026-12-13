@@ -330,7 +330,8 @@ export class Engine {
     }
 
     render() {
-        const textureView = this.context.getCurrentTexture().createView();
+        const texture = this.context.getCurrentTexture();
+        const textureView = texture.createView();
         const encoder = this.device.createCommandEncoder();
         const pass = encoder.beginRenderPass({
             colorAttachments: [{
@@ -345,7 +346,7 @@ export class Engine {
                 depthStoreOp: 'store',
             },
         });
-        pass.setViewport(0, 0, this.canvas.width, this.canvas.height);
+        pass.setViewport(0, 0, texture.width, texture.height);
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(0, this.globalBindGroup);
         for (const obj of this.objects) {
