@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { Engine, WebGLEngine } from './engine.js';
 
-const VERSION = 'v0.5.0';
+const VERSION = 'v0.6.0';
 const ID16 = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
 
 // ---------- procedural textures ----------
@@ -502,6 +502,18 @@ let qualityScale = 1;
 let qualityAccum = 0;
 let qualityFrames = 0;
 let qualityTimer = 0;
+let batteryLevel = 1;
+
+// Battery Status API (kryx-style power governance): low battery / critical
+// charge pulls the Quality ceiling down so the demo survives low-power mode.
+if (navigator.getBattery) {
+    navigator.getBattery().then((b) => {
+        const update = () => { batteryLevel = b.level; };
+        update();
+        b.addEventListener('levelchange', update);
+        b.addEventListener('chargingchange', update);
+    }).catch(() => {});
+}
 
 function loop(ts) {
     requestAnimationFrame(loop);
@@ -520,11 +532,13 @@ function loop(ts) {
         if (qualityTimer >= 1.2) {
             const avg = qualityAccum / Math.max(1, qualityFrames);
             qualityAccum = 0; qualityFrames = 0; qualityTimer = 0;
+            const batteryCap = batteryLevel < 0.2 ? 0.5 : batteryLevel < 0.4 ? 0.6 : 1.0;
             if (avg > 0.028 && qualityScale > 0.5) {
                 qualityScale = Math.max(0.5, qualityScale - 0.2);
-            } else if (avg < 0.017 && qualityScale < 1) {
-                qualityScale = Math.min(1, qualityScale + 0.15);
+            } else if (avg < 0.017 && qualityScale < batteryCap) {
+                qualityScale = Math.min(batteryCap, qualityScale + 0.15);
             }
+            if (batteryLevel < 0.2 && qualityScale > 0.5) qualityScale = 0.5;
             engine.setQuality(qualityScale);
         }
     }
@@ -749,11 +763,23 @@ function setWebGLMode(on) {
     }
 }
 
+// WebGPU is flaky on iOS/Android WebKit and WebView — default to WebGL
+// there (the proven kryx-style approach); WebGPU is the flagship path on
+// desktop browsers that support it. The probe render in Engine.init() bails
+// out to WebGL on ANY failure, so this is just the initial ordering.
+function preferWebGL() {
+    return isTouch;
+}
+
 async function bootstrap() {
-    try {
-        engine = await new Engine(canvas).init();
-    } catch (err) {
-        console.warn('WebGPU unavailable — falling back to WebGL:', err);
+    if (!preferWebGL()) {
+        try {
+            engine = await new Engine(canvas).init();
+        } catch (err) {
+            console.warn('WebGPU unavailable — falling back to WebGL:', err);
+        }
+    }
+    if (!engine) {
         try {
             engine = await new WebGLEngine(canvas).init();
             setWebGLMode(true);
