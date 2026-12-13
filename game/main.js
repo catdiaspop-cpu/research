@@ -625,7 +625,7 @@ function draw() {
 }
 
 function drawInner() {
-    const { view, proj, camera } = computeFrame();
+    const { view, proj, camera: camPos } = computeFrame();
 
     const lightList = [];
     // flashlight
@@ -649,7 +649,7 @@ function drawInner() {
     currentLightCount = lightList.length;
     engine.setGlobals({
         view, proj,
-        camera: camera.position,
+        camera: camPos,
         time,
         lights: lightList,
         lightCount: lightList.length,
