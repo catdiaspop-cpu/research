@@ -1,5 +1,10 @@
 name: Build iOS (unsigned IPA)
 
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
 on:
   push:
     branches:
@@ -45,35 +50,28 @@ jobs:
             build > build.log 2>&1
           BUILD_STATUS=$?
           tail -120 build.log
-          if [ $BUILD_STATUS -ne 0 ]; then
-            sed 's/^  //' <<'PYEOF' | python3 -
-            import os, re
-            lines = open("build.log", errors="replace").read().splitlines()
-            errs = [l for l in lines if ": error:" in l or l.startswith("error:")]
-            md = []
-            md.append("## Build failed: %d error lines\n" % len(errs))
-            for l in errs[:60]:
-                md.append("- `" + l.replace("`", "'")[:400] + "`")
-                m = re.match(r"^(.*?\.swift):(\d+):(\d+): error: (.*)$", l)
-                if m:
-                    full = m.group(1)
-                    idx = full.find("/Sources/")
-                    rel = full[idx + 1:] if idx >= 0 else full
-                    msg = m.group(4).replace("%", "%25").replace("\r", " ")
-                    print("::error file=%s,line=%s,endLine=%s,title=Swift::%s" % (rel, m.group(2), m.group(2), msg))
-            if not errs:
-                md.append("### build.log tail")
-                md.append("```")
-                md.extend(t[-300:] for t in lines[-40:])
-                md.append("```")
-            summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
-            if summary:
-                with open(summary, "a") as f:
-                    f.write("\n".join(md) + "\n")
-            print("PARSED_ERROR_LINES", len(errs))
-          PYEOF
-          fi
           exit $BUILD_STATUS
+
+      - name: Report build errors (PR/commit comment)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          python3 scripts/report_errors.py build.log errors.md || true
+          cat errors.md || true
+          PR_NUMBER=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr comment "$PR_NUMBER" --body-file errors.md || true
+            echo "commented on PR $PR_NUMBER"
+          else
+            jq -Rs '{body: .}' errors.md | curl -s -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" \
+              -d @- || true
+            echo "commented on commit $GITHUB_SHA"
+          fi
 
       - name: Package IPA
         run: |
