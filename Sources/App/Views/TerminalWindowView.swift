@@ -96,6 +96,16 @@ struct TerminalWindowView: View {
     }
 
     private func bootLines() {
+        if let crashURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("crash.log"),
+           let crashText = try? String(contentsOf: crashURL, encoding: .utf8),
+           !crashText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("— предыдущий запуск приложения завершился КРАШЕМ приложения:")
+            for crashLine in crashText.components(separatedBy: "\n") where !crashLine.isEmpty {
+                lines.append(crashLine)
+            }
+            lines.append("— (запись из crash.log; пришли мне этот скриншот) —")
+            try? FileManager.default.removeItem(at: crashURL)
+        }
         lines.append("LinuxARM Terminal — Alpine \(manager.selectedVersion) (aarch64)")
         if manager.isReady {
             lines.append("RootFS готов: Documents/Alpine/rootfs")

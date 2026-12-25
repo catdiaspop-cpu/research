@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <ucontext.h>
 #include <pthread.h>
+#include <fcntl.h>
 #include <libkern/OSCacheControl.h>
 
 #ifndef MAP_JIT
@@ -42,6 +43,16 @@ static _Thread_local uint64_t g_clone_sp = 0;
 static _Thread_local uint64_t g_tid_ptr = 0;    // аргумент set_tid_address этого потока
 static _Thread_local uint64_t g_clear_tid_ptr = 0;
 static _Thread_local int64_t g_guest_tid = 0;
+static _Thread_local uint64_t g_host_tpidr = 0; // хостовый TPIDR_EL0 этого потока (для Swift/libc)
+
+static inline uint64_t tpidr_read(void) {
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+    return v;
+}
+static inline void tpidr_write(uint64_t v) {
+    __asm__ volatile("msr tpidr_el0, %0" :: "r"(v));
+}
 
 // ============ Процесс-глобальное ============
 static struct sigaction g_old_trap;
@@ -108,6 +119,48 @@ __asm__(
 static struct __darwin_arm_thread_state64 *guest_regs(void *uctx_) {
     ucontext_t *uc = (ucontext_t *)uctx_;
     return &uc->uc_mcontext->__ss;
+}
+
+// Запись краша приложения в файл: ставится один раз на старте приложения.
+// guest_run перекрывает эти обработчики своими и восстанавливает наши как «старые»,
+// поэтому срабатываем только на крашах хоста вне гостевого запуска.
+static volatile int g_crash_fd = -1;
+
+static void crash_recorder(int sig, siginfo_t *info, void *uctx_) {
+    (void)info;
+    if (g_crash_fd >= 0) {
+        char buf[160];
+        uint64_t pc = 0;
+        if (uctx_) {
+            struct __darwin_arm_thread_state64 *ss = guest_regs(uctx_);
+            pc = ss->__pc;
+        }
+        int n = snprintf(buf, sizeof(buf), "CRASH signal=%d pc=0x%llx\n", sig, (unsigned long long)pc);
+        if (n > 0) {
+            ssize_t wr = write(g_crash_fd, buf, (size_t)n);
+            (void)wr;
+        }
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+    _exit(128 + sig);
+}
+
+void guest_install_crash_recorder(const char *path) {
+    if (!path || g_crash_fd >= 0) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    g_crash_fd = fd;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_recorder;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
 }
 
 static struct sigaction *old_for(int sig) {
@@ -217,10 +270,14 @@ static void guest_signal(int sig, siginfo_t *info, void *uctx_) {
         }
         int64_t num = (int64_t)ss->__x[8];
         if (num == 220 || num == 435) snapshot_from_ss(ss); // clone/clone3
+        // Swift и libc требуют хостовый TLS: на время диспетча подменяем TPIDR_EL0.
+        uint64_t savedGuestTpidr = tpidr_read();
+        if (g_host_tpidr) tpidr_write(g_host_tpidr);
         int64_t ret = g_fn(num,
                            (int64_t)ss->__x[0], (int64_t)ss->__x[1], (int64_t)ss->__x[2],
                            (int64_t)ss->__x[3], (int64_t)ss->__x[4], (int64_t)ss->__x[5],
                            pc + 4, g_ctx);
+        tpidr_write(savedGuestTpidr);
         if (ret == GUEST_EXEC_SENTINEL) {
             g_fault_kind = 7;
             g_fault_pc = pc;
@@ -252,6 +309,12 @@ static void guest_signal(int sig, siginfo_t *info, void *uctx_) {
 // Возврат — в x0; выход/exec гостя — longjmp на точку восстановления потока.
 int64_t guest_syscall_direct(int64_t num, int64_t a0, int64_t a1, int64_t a2,
                              int64_t a3, int64_t a4, int64_t a5, const uint64_t *saved) {
+    // Гость держит TPIDR_EL0 своим (musl TLS) — Swift/libc внутри диспетча упадут
+    // на чужом TLS. Подменяем на хостовый до вызова g_fn, возвращаем после.
+    // Пути с longjmp (exit/exec/abort) восстановление пропускают: посадочные
+    // площадки всё равно форсят хостовый TPIDR.
+    uint64_t guest_tpidr = tpidr_read();
+    if (g_host_tpidr) tpidr_write(g_host_tpidr);
     g_heartbeat += 1;
     g_trap_count += 1;
     if (g_trap_count > GUEST_TRAP_LIMIT) {
@@ -287,6 +350,7 @@ int64_t guest_syscall_direct(int64_t num, int64_t a0, int64_t a1, int64_t a2,
     if (ret == GUEST_EXIT_SENTINEL) {
         siglongjmp(g_jmp, 1);
     }
+    tpidr_write(guest_tpidr);
     return ret;
 }
 
@@ -461,6 +525,7 @@ typedef struct {
 
 static void *guest_thread_main(void *arg_) {
     guest_thread_state_t *st = (guest_thread_state_t *)arg_;
+    g_host_tpidr = tpidr_read(); // ещё хостовый: поток только стартовал
     g_fn = st->fn;
     g_ctx = st->ctx;
     g_exec_resolve = st->ex;
@@ -506,6 +571,7 @@ static void *guest_thread_main(void *arg_) {
                 guest_jump(entry, sp);
             }
         }
+        tpidr_write(g_host_tpidr); // посадочная площадка всегда на хостовом TLS
         if (g_fault_kind == 7 && g_exec_resolve) {
             uint64_t newEntry = 0, newSp = 0;
             int64_t rc = g_exec_resolve(g_ctx, &newEntry, &newSp);
@@ -653,8 +719,8 @@ int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
     sigaction(SIGFPE, &sa, &g_old_fpe);
 
     // musl ставит свой TLS и пишет TPIDR_EL0 — хостовое значение возвращаем.
-    uint64_t saved_tpidr = 0;
-    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(saved_tpidr));
+    uint64_t saved_tpidr = tpidr_read();
+    g_host_tpidr = saved_tpidr;
 
     guest_watch_arg_t *wa = (guest_watch_arg_t *)calloc(1, sizeof(guest_watch_arg_t));
     pthread_t watchThread;
@@ -673,6 +739,7 @@ int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
     if (sigsetjmp(g_jmp, 1) == 0) {
         guest_jump(entry, sp);
     }
+    tpidr_write(saved_tpidr); // дальше libc/Swift: только хостовый TLS
     g_active = 0;
     watchStop = 1;
     if (watchSpawned) {

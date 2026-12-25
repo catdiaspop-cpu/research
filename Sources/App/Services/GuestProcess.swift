@@ -68,16 +68,23 @@ final class GuestRunBox {
     var rootfs: URL? = nil
     var vfs: VirtualFS? = nil
     private(set) var extraNotes: [String] = []
+    private let boxLock = NSLock() // трейс/pendingExec могут писаться с нескольких гостевых потоков
 
     init(dispatcher: SyscallDispatcher) {
         self.dispatcher = dispatcher
     }
 
-    func addExtraNote(_ note: String) { extraNotes.append(note) }
+    func addExtraNote(_ note: String) {
+        boxLock.lock()
+        extraNotes.append(note)
+        boxLock.unlock()
+    }
 
     func takePendingExec() -> ExecRequest? {
+        boxLock.lock()
         let req = pendingExec
         pendingExec = nil
+        boxLock.unlock()
         return req
     }
 
@@ -97,10 +104,12 @@ final class GuestRunBox {
         case .exec(let req):
             resultText = "→ execve(\(req.path))"
         }
+        boxLock.lock()
         trace.append("#\(num) \(name) \(args[0]) \(args[1]) \(args[2]) \(resultText)")
         if trace.count > traceLimit {
             trace.removeFirst(trace.count - traceLimit)
         }
+        boxLock.unlock()
         switch outcome {
         case .value(let value):
             return value
@@ -108,7 +117,9 @@ final class GuestRunBox {
             guest_set_exit_code(code)
             return Int64.min // сентинел выхода для C-моста
         case .exec(let req):
+            boxLock.lock()
             pendingExec = req
+            boxLock.unlock()
             return Int64.min + 1 // сентинел execve для C-моста
         }
     }

@@ -69,3 +69,7 @@ void guest_set_tid_address(uint64_t ptr);
 void guest_set_exit_code(int32_t code);
 void guest_heartbeat_bump(void);
 int guest_aborted(void);
+
+// Ставит процессные обработчики краша хоста: пишут строку в файл и завершают процесс.
+// Вызывать один раз на старте приложения с путём Documents/crash.log.
+void guest_install_crash_recorder(const char *path);
