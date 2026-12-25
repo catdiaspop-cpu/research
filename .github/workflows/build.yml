@@ -31,7 +31,7 @@ jobs:
 
       - name: Build (unsigned, for sideload re-signing)
         run: |
-          set -euo pipefail
+          set -uo pipefail
           xcodebuild \
             -project LinuxARM.xcodeproj \
             -scheme LinuxARM \
@@ -42,7 +42,15 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
-            build
+            build > build.log 2>&1
+          BUILD_STATUS=$?
+          tail -120 build.log
+          if [ $BUILD_STATUS -ne 0 ]; then
+            echo "::group::Compiler errors (mirrored to annotations)"
+            grep -E ": error:" build.log | head -80 | while IFS= read -r line; do echo "::error::$line"; done || true
+            echo "::endgroup::"
+          fi
+          exit $BUILD_STATUS
 
       - name: Package IPA
         run: |
