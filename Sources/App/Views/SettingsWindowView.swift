@@ -261,7 +261,7 @@ struct SettingsWindowView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
 
-                    if manager.state == .idle || manager.state == .failed {
+                    if manager.state == .idle || manager.isFailed {
                         Button { manager.startDownload() } label: {
                             Label(manager.bytesDownloaded > 0 ? "Продолжить загрузку" : "Скачать Alpine", systemImage: "arrow.down.circle.fill")
                                 .font(.system(size: 12, weight: .medium))

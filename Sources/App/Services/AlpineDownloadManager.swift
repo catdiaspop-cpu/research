@@ -60,6 +60,11 @@ class AlpineDownloadManager: NSObject, ObservableObject {
 
     var isReady: Bool { state == .ready }
 
+    var isFailed: Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
     private var session: URLSession!
     private var dataTask: URLSessionDataTask?
     private var outputStream: OutputStream?
@@ -142,7 +147,7 @@ class AlpineDownloadManager: NSObject, ObservableObject {
                 let cached = fileSize(at: cachedFileURL)
                 bytesDownloaded = cached
                 totalBytes = cached
-                probeResult = RootFSProbe.inspect(rootfsDirectory: rootfsDirectory)
+                probeResult = RootFSProbe.inspect(rootfs: rootfsDirectory)
                 return
             }
             // Маркер от другой версии Alpine — RootFS не соответствует выбранной версии
@@ -280,7 +285,7 @@ class AlpineDownloadManager: NSObject, ObservableObject {
 
     func runProbe() {
         guard FileManager.default.fileExists(atPath: rootfsDirectory.path) else { return }
-        probeResult = RootFSProbe.inspect(rootfsDirectory: rootfsDirectory)
+        probeResult = RootFSProbe.inspect(rootfs: rootfsDirectory)
     }
 
     func extractIfNeeded() {

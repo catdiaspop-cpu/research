@@ -258,13 +258,13 @@ private final class InflateDecoder {
                 guard let previous = lengths.last else {
                     throw TarError.message("DEFLATE repeat without previous length")
                 }
-                let repeatCount = 3 + try reader.readBits(2)
+                let repeatCount = try 3 + reader.readBits(2)
                 lengths.append(contentsOf: Array(repeating: previous, count: repeatCount))
             } else if symbol == 17 {
-                let repeatCount = 3 + try reader.readBits(3)
+                let repeatCount = try 3 + reader.readBits(3)
                 lengths.append(contentsOf: Array(repeating: 0, count: repeatCount))
             } else if symbol == 18 {
-                let repeatCount = 11 + try reader.readBits(7)
+                let repeatCount = try 11 + reader.readBits(7)
                 lengths.append(contentsOf: Array(repeating: 0, count: repeatCount))
             } else {
                 throw TarError.message("Invalid code-length symbol")
@@ -430,7 +430,7 @@ private final class TarSink {
                 }
                 _ = fm.createFile(atPath: url.path, contents: nil, attributes: nil)
                 let output = OutputStream(url: url, append: false)
-                output.open()
+                output?.open()
                 stream = output
                 currentFileURL = url
                 mode = .file
@@ -523,7 +523,7 @@ private final class TarSink {
     }
 
     private func ensureParent(_ url: URL) {
-        ensureDirectory(url.deletingLastComponent())
+        ensureDirectory(url.deletingLastPathComponent())
     }
 
     private func setPermissions(_ url: URL, _ modeBits: Int) {
