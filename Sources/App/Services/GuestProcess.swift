@@ -159,7 +159,7 @@ func guestExecResolve(_ ctx: UnsafeMutableRawPointer?,
 
 // MARK: - Образ, смапленный в настоящую память процесса
 
-private struct MappedImage {
+struct MappedImage {
     var hostBase: UInt64
     var bias: UInt64 // hostBase - alignedMinVaddr (wrapping)
     var alignedMinVaddr: UInt64

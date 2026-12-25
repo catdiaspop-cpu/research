@@ -345,6 +345,7 @@ struct TerminalWindowView: View {
         switch outcome {
         case .value(let value): return value
         case .exit(let code): return Int64(code)
+        case .exec: return 0
         }
     }
 
