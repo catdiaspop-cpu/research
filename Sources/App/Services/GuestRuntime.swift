@@ -293,7 +293,7 @@ final class SyscallDispatcher {
     private func regionPointer(forGuest addr: UInt64, length: Int) -> UnsafeMutableRawPointer? {
         for region in regions {
             if addr >= region.start && addr + UInt64(length) <= region.start + UInt64(region.length) {
-                return UnsafeMutableRawPointer(bitPattern: Int(bitPattern: addr))
+                return UnsafeMutableRawPointer(bitPattern: UInt(addr))
             }
         }
         return nil
@@ -334,9 +334,10 @@ final class SyscallDispatcher {
         if memory.offset(of: addr) != nil {
             return memory.writeBytes(atGuestAddress: addr, bytes: bytes)
         }
+        if bytes.isEmpty { return true }
         guard let dest = regionPointer(forGuest: addr, length: bytes.count) else { return false }
         bytes.withUnsafeBufferPointer { src in
-            dest.copyMemory(from: UnsafeRawBufferPointer(src), byteCount: bytes.count)
+            dest.copyMemory(from: UnsafeRawPointer(src.baseAddress!), byteCount: bytes.count)
         }
         return true
     }
@@ -559,7 +560,7 @@ final class SyscallDispatcher {
 
     private func writeLinuxStat(addr: UInt64, size: Int64, mode: UInt32, inode: UInt64,
                                 uid: UInt32, gid: UInt32,
-                                atime: (Int64, UInt64), mtime: (Int64, UInt64), ctime: (Int64, UInt64)) -> Bool {
+                                atime: (sec: Int64, nsec: UInt64), mtime: (sec: Int64, nsec: UInt64), ctime: (sec: Int64, nsec: UInt64)) -> Bool {
         var bytes = [UInt8](repeating: 0, count: 128)
         func put(_ offset: Int, _ value: UInt64, _ width: Int) {
             for i in 0..<width {
@@ -595,7 +596,6 @@ final class SyscallDispatcher {
             case .typeSymbolicLink: typeBits = 0o120000
             case .typeCharacterSpecial: typeBits = 0o020000
             case .typeBlockSpecial: typeBits = 0o060000
-            case .typeFifo: typeBits = 0o010000
             case .typeSocket: typeBits = 0o140000
             default: typeBits = 0o100000
             }
@@ -725,18 +725,18 @@ final class SyscallDispatcher {
     private func sysMmap(addr: UInt64, length: Int, prot: Int32, flags: UInt64, guestFd: Int64, offset: Int64) -> SyscallOutcome {
         guard length > 0 && length <= 512 * 1024 * 1024 else { return fail(22) }
         let darwinFlags = ArgumentTranslator.translateMmapFlags(flags)
-        var hostFd: Int32 = -1
+        var darwinFd: Int32 = -1
         if (flags & 0x20) == 0 {
             if guestFd == -1 {
-                hostFd = -1
+                darwinFd = -1
             } else if let host = hostFd(forGuest: Int(guestFd)) {
-                hostFd = host
+                darwinFd = host
             } else {
                 return fail(9)
             }
         }
         _ = addr // hint игнорируем: адрес выбирает хост, регион регистрируем явно
-        let resultPtr: UnsafeMutableRawPointer? = Darwin.mmap(nil, length, prot, darwinFlags, hostFd, offset)
+        let resultPtr: UnsafeMutableRawPointer? = Darwin.mmap(nil, length, prot, darwinFlags, darwinFd, offset)
         guard let ptr = resultPtr, UInt(bitPattern: ptr) != UInt.max else { return failErrno() }
         let guestAddr = UInt64(UInt(bitPattern: ptr))
         regions.append((start: guestAddr, length: length))
@@ -752,7 +752,7 @@ final class SyscallDispatcher {
         let regionEnd = region.start + UInt64(region.length)
         let unmapEnd = addr + UInt64(length)
         guard unmapEnd <= regionEnd else { return fail(22) }
-        guard let ptr = UnsafeMutableRawPointer(bitPattern: Int(bitPattern: addr)) else { return fail(14) }
+        guard let ptr = UnsafeMutableRawPointer(bitPattern: UInt(addr)) else { return fail(14) }
         let rc = Darwin.munmap(ptr, length)
         if rc < 0 { return failErrno() }
         if addr == region.start && unmapEnd == regionEnd {
@@ -771,7 +771,7 @@ final class SyscallDispatcher {
     private func sysMprotect(addr: UInt64, length: Int, prot: Int32) -> SyscallOutcome {
         guard regionPointer(forGuest: addr, length: length) != nil ||
               hostPointer(forGuest: addr, length: length) != nil else { return fail(12) }
-        guard let ptr = UnsafeMutableRawPointer(bitPattern: Int(bitPattern: addr)) else { return fail(14) }
+        guard let ptr = UnsafeMutableRawPointer(bitPattern: UInt(addr)) else { return fail(14) }
         let rc = Darwin.mprotect(ptr, length, prot)
         return rc < 0 ? failErrno() : ok(0)
     }
@@ -790,13 +790,17 @@ final class SyscallDispatcher {
     }
 
     private func sysClockGettime(clockId: Int64, bufPtr: UInt64) -> SyscallOutcome {
-        let darwinId = ArgumentTranslator.translateClockId(clockId)
-        var storage = [UInt8](repeating: 0, count: 16)
-        let rc = storage.withUnsafeMutableBufferPointer {
-            Darwin.clock_gettime(darwinId, $0.baseAddress!.assumingMemoryBound(to: timespec.self))
+        // Без Darwin.clock_gettime (clockid_t в Swift — отдельный непрозрачный тип):
+        // REALTIME берём из Date, MONOTONIC — из systemUptime.
+        let seconds: Double = clockId == 0 ? Date().timeIntervalSince1970 : ProcessInfo.processInfo.systemUptime
+        let sec = Int64(seconds)
+        let nsec = UInt64(max(0, (seconds - Double(sec)) * 1_000_000_000))
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for i in 0..<8 {
+            bytes[i] = UInt8((UInt64(bitPattern: sec) >> UInt64(i * 8)) & 0xFF)
+            bytes[8 + i] = UInt8((nsec >> UInt64(i * 8)) & 0xFF)
         }
-        if rc != 0 { return failErrno() }
-        return writeGuestBytes(bufPtr, storage) ? ok(0) : fail(14)
+        return writeGuestBytes(bufPtr, bytes) ? ok(0) : fail(14)
     }
 
     private func sysNanosleep(reqPtr: UInt64, remPtr: UInt64) -> SyscallOutcome {
@@ -805,8 +809,8 @@ final class SyscallDispatcher {
         var rem = [UInt8](repeating: 0, count: 16)
         let rc = req.withUnsafeMutableBufferPointer { reqPtr_ in
             rem.withUnsafeMutableBufferPointer { remPtr_ in
-                Darwin.nanosleep(reqPtr_.baseAddress!.assumingMemoryBound(to: timespec.self),
-                                 remPtr_.baseAddress!.assumingMemoryBound(to: timespec.self))
+                Darwin.nanosleep(UnsafeMutableRawPointer(reqPtr_.baseAddress!).assumingMemoryBound(to: timespec.self),
+                                 UnsafeMutableRawPointer(remPtr_.baseAddress!).assumingMemoryBound(to: timespec.self))
             }
         }
         if rc != 0 { return failErrno() }
@@ -860,7 +864,7 @@ final class SyscallDispatcher {
         guard let linuxBytes = readGuestBytes(addrPtr, max(0, addrLen)) else { return fail(14) }
         guard var darwinAddr = translateLinuxSockaddr(linuxBytes) else { return fail(97) }
         let rc = darwinAddr.withUnsafeMutableBufferPointer { buffer in
-            let sockaddrPtr = buffer.baseAddress!.assumingMemoryBound(to: sockaddr.self)
+            let sockaddrPtr = UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self)
             return isConnect
                 ? Darwin.connect(host, sockaddrPtr, socklen_t(darwinAddr.count))
                 : Darwin.bind(host, sockaddrPtr, socklen_t(darwinAddr.count))
@@ -873,7 +877,7 @@ final class SyscallDispatcher {
         var darwinAddr = [UInt8](repeating: 0, count: 16)
         var outLen = socklen_t(16)
         let accepted = darwinAddr.withUnsafeMutableBufferPointer { buffer in
-            Darwin.accept(host, buffer.baseAddress!.assumingMemoryBound(to: sockaddr.self), &outLen)
+            Darwin.accept(host, UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self), &outLen)
         }
         if accepted < 0 { return failErrno() }
         if flags & 0o2000000 != 0 { _ = Darwin.fcntl(accepted, 2, 1) }
@@ -905,7 +909,7 @@ final class SyscallDispatcher {
               var darwinAddr = translateLinuxSockaddr(linuxBytes) else { return fail(97) }
         let n = darwinAddr.withUnsafeMutableBufferPointer { buffer in
             Darwin.sendto(host, ptr, len, darwinFlags,
-                          buffer.baseAddress!.assumingMemoryBound(to: sockaddr.self),
+                          UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self),
                           socklen_t(darwinAddr.count))
         }
         return n < 0 ? failErrno() : ok(Int64(n))
@@ -920,7 +924,7 @@ final class SyscallDispatcher {
         var outLen = socklen_t(16)
         let n = darwinAddr.withUnsafeMutableBufferPointer { buffer in
             Darwin.recvfrom(host, ptr, len, flags,
-                            buffer.baseAddress!.assumingMemoryBound(to: sockaddr.self), &outLen)
+                            UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self), &outLen)
         }
         if n < 0 { return failErrno() }
         if addrPtr != 0 {
