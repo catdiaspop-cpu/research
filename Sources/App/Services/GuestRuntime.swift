@@ -863,11 +863,12 @@ final class SyscallDispatcher {
         guard let host = hostFd(forGuest: fd) else { return fail(9) }
         guard let linuxBytes = readGuestBytes(addrPtr, max(0, addrLen)) else { return fail(14) }
         guard var darwinAddr = translateLinuxSockaddr(linuxBytes) else { return fail(97) }
+        let darwinAddrLen = socklen_t(darwinAddr.count)
         let rc = darwinAddr.withUnsafeMutableBufferPointer { buffer in
             let sockaddrPtr = UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self)
             return isConnect
-                ? Darwin.connect(host, sockaddrPtr, socklen_t(darwinAddr.count))
-                : Darwin.bind(host, sockaddrPtr, socklen_t(darwinAddr.count))
+                ? Darwin.connect(host, sockaddrPtr, darwinAddrLen)
+                : Darwin.bind(host, sockaddrPtr, darwinAddrLen)
         }
         return rc < 0 ? failErrno() : ok(0)
     }
@@ -907,10 +908,11 @@ final class SyscallDispatcher {
         }
         guard let linuxBytes = readGuestBytes(destPtr, max(0, addrLen)),
               var darwinAddr = translateLinuxSockaddr(linuxBytes) else { return fail(97) }
+        let darwinAddrLen = socklen_t(darwinAddr.count)
         let n = darwinAddr.withUnsafeMutableBufferPointer { buffer in
             Darwin.sendto(host, ptr, len, darwinFlags,
                           UnsafeMutableRawPointer(buffer.baseAddress!).assumingMemoryBound(to: sockaddr.self),
-                          socklen_t(darwinAddr.count))
+                          darwinAddrLen)
         }
         return n < 0 ? failErrno() : ok(Int64(n))
     }
