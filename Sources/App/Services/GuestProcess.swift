@@ -10,16 +10,57 @@ struct GuestRunOutcome {
     var faultKind: Int = 0
     var faultAddress: UInt64 = 0
     var faultPC: UInt64 = 0
+    var faultInsn: UInt64 = 0
     var traceTail: [String] = []
     var errorText: String? = nil
     var notes: [String] = []
     var abortedByTimeout: Bool = false
 }
 
+/// Собирает вывод гостя и отдаёт в UI пачками не чаще ~12 раз в секунду:
+/// иначе потоковый гость (yes, cat большого файла) завалит главный поток.
+final class GuestOutputPump {
+    private let lock = NSLock()
+    private var pending = Data()
+    private var scheduled = false
+    private let onMain: (String) -> Void
+
+    init(onMain: @escaping (String) -> Void) {
+        self.onMain = onMain
+    }
+
+    func append(_ bytes: [UInt8]) {
+        lock.lock()
+        pending.append(contentsOf: bytes)
+        let shouldSchedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.flush()
+            }
+        }
+    }
+
+    func finish() {
+        flush()
+    }
+
+    private func flush() {
+        lock.lock()
+        let data = pending
+        pending.removeAll(keepingCapacity: true)
+        scheduled = false
+        lock.unlock()
+        if !data.isEmpty {
+            onMain(String(decoding: data, as: UTF8.self))
+        }
+    }
+}
+
 /// Контекст колбэка моста: держит диспетчер и трейс последних syscall'ов.
 final class GuestRunBox {
     let dispatcher: SyscallDispatcher
-    private let lock = NSLock()
     private var trace: [String] = []
     private let traceLimit = 600
     var timedOut: Bool = false
@@ -29,13 +70,21 @@ final class GuestRunBox {
     }
 
     func dispatch(num: Int64, args: [Int64]) -> Int64 {
+        // Вызывается только с гостевого потока внутри обработчика сигнала: лок не нужен
+        // и вреден (повторный вход из сигнала — deadlock). Трейс читается после guest_run.
         let outcome = dispatcher.handle(number: Int(num), args: args.map { UInt64(bitPattern: $0) })
-        lock.lock()
-        trace.append("#\(num) \(args[0]) \(args[1]) \(args[2])")
+        let name = SyscallTable.lookup(Int(num))?.name ?? "?"
+        let resultText: String
+        switch outcome {
+        case .value(let value):
+            resultText = "→ \(value)"
+        case .exit(let code):
+            resultText = "→ exit(\(code))"
+        }
+        trace.append("#\(num) \(name) \(args[0]) \(args[1]) \(args[2]) \(resultText)")
         if trace.count > traceLimit {
             trace.removeFirst(trace.count - traceLimit)
         }
-        lock.unlock()
         switch outcome {
         case .value(let value):
             return value
@@ -45,9 +94,7 @@ final class GuestRunBox {
     }
 
     func traceTail(_ count: Int) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return Array(trace.suffix(count))
+        Array(trace.suffix(count))
     }
 }
 
@@ -179,12 +226,15 @@ enum GuestProcessRunner {
 
         // Гостевой стек: строки сверху вниз, затем argc/argv/envpenv/auxv.
         let stackSize = 8 * 1024 * 1024
-        guard let stackPtr = guest_mmap_any(stackSize) else {
+        guard let stackMapped = guest_mmap_any(stackSize + 4096) else {
             unmap(mainImage)
             if let interpImage = interpImage { unmap(interpImage) }
             outcome.errorText = "Не удалось выделить гостевой стек (errno \(guest_last_errno()))"
             return outcome
         }
+        // Защитная страница снизу стека: переполнение ловится как SIGSEGV, а не краш.
+        _ = guest_mprotect(stackMapped, 4096, 0)
+        let stackPtr = stackMapped.advanced(by: 4096)
         let stackBase = UInt64(UInt(bitPattern: stackPtr))
         let argvAll = [guestPath] + args
         let envStrings = [
@@ -265,12 +315,9 @@ enum GuestProcessRunner {
             dispatcher.registerRegion(start: interp.hostBase, length: interp.length)
         }
         dispatcher.registerRegion(start: stackBase, length: stackSize)
-        dispatcher.stdoutSink = { bytes in
-            onOutput(String(decoding: bytes, as: UTF8.self))
-        }
-        dispatcher.stderrSink = { bytes in
-            onOutput(String(decoding: bytes, as: UTF8.self))
-        }
+        let pump = GuestOutputPump(onMain: onOutput)
+        dispatcher.stdoutSink = { bytes in pump.append(bytes) }
+        dispatcher.stderrSink = { bytes in pump.append(bytes) }
 
         let box = GuestRunBox(dispatcher: dispatcher)
         let ctxPtr = Unmanaged.passUnretained(box).toOpaque()
@@ -285,15 +332,18 @@ enum GuestProcessRunner {
         var exitCode: Int32 = 0
         var faultAddress: UInt64 = 0
         var faultPC: UInt64 = 0
-        let rc = guest_run(entryHost, sp, fnPtr, ctxPtr, &exitCode, &faultAddress, &faultPC)
+        var faultInsn: UInt64 = 0
+        let rc = guest_run(entryHost, sp, fnPtr, ctxPtr, &exitCode, &faultAddress, &faultPC, &faultInsn)
         timeoutWork.cancel()
 
         outcome.faultKind = Int(rc)
         outcome.exitCode = exitCode
         outcome.faultAddress = faultAddress
         outcome.faultPC = faultPC
+        outcome.faultInsn = faultInsn
         outcome.abortedByTimeout = box.timedOut
         outcome.traceTail = box.traceTail(25)
+        pump.finish()
 
         // Снимает образ, интерпретатор, стек и все mmap гостя одной операцией.
         dispatcher.teardown()

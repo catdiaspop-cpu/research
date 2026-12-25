@@ -564,11 +564,16 @@ struct TerminalWindowView: View {
             lines.append("— SIGABRT: гость вызвал abort() — обычно ld.so так умирает, не найдя библиотеку или отказав в загрузке —")
         case 5:
             lines.append("— другой сигнал от гостя (SIGBUS/SIGFPE) на pc 0x\(String(outcome.faultPC, radix: 16)) —")
+        case 6:
+            lines.append("— watchdog: гость завис (10 c без syscall'ов или больше 3 млн trap'ов подряд) —")
         default:
             lines.append("— процесс завершён (состояние \(outcome.faultKind)) —")
         }
         if outcome.faultKind != 0 {
-            lines.append("Последние syscall'и гостя (#номер a0 a1 a2):")
+            if outcome.faultInsn != 0 {
+                lines.append("Инструкция по pc 0x\(String(outcome.faultPC, radix: 16)): 0x\(String(outcome.faultInsn, radix: 16))")
+            }
+            lines.append("Последние syscall'и гостя (#номер имя a0 a1 a2 → результат):")
             for entry in outcome.traceTail {
                 lines.append("  \(entry)")
             }

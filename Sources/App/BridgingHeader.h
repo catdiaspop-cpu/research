@@ -10,9 +10,9 @@ typedef int64_t (*guest_syscall_fn_t)(int64_t num, int64_t a0, int64_t a1, int64
 // Запускает гостевой код: ставит обработчики SIGTRAP/SIGSEGV/SIGILL,
 // прыгает на entry с гостевым стеком sp и выполняет код до exit/краша/abort'а.
 // Возвращает: 0 — гость вышел сам (код в *exit_code), 1 — SIGSEGV, 2 — SIGILL,
-// 3 — abort (Stop/таймаут), 4 — SIGABRT (abort() гостя), 5 — SIGBUS/SIGFPE.
+// 3 — abort (Stop/таймаут), 4 — SIGABRT (abort() гостя), 5 — SIGBUS/SIGFPE, 6 — watchdog (гость завис).
 int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
-              int32_t *exit_code, uint64_t *fault_addr, uint64_t *fault_pc);
+              int32_t *exit_code, uint64_t *fault_addr, uint64_t *fault_pc, uint64_t *fault_insn);
 
 // mmap с MAP_FIXED по точному адресу (для ET_EXEC), NULL при неудаче.
 void *guest_mmap_fixed(uint64_t addr, size_t length);
