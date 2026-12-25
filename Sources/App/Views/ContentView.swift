@@ -275,10 +275,10 @@ struct ContentView: View {
     }
 
     private func clampedCursor(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        // Курсор живёт по всему экрану, включая строку меню и зону Dock.
         CGPoint(
-            x: min(max(point.x, 4), max(12, size.width - 28)),
-            y: min(max(point.y, DesktopLayout.menuBarHeight + 2),
-                   max(DesktopLayout.menuBarHeight + 10, size.height - DesktopLayout.taskBarHeight - 30))
+            x: min(max(point.x, 2), max(10, size.width - 26)),
+            y: min(max(point.y, 2), max(10, size.height - 26))
         )
     }
 

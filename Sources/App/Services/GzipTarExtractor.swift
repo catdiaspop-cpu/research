@@ -51,6 +51,9 @@ private final class BitReader {
         }
     }
 
+    /// Индекс следующего непрочитанного байта с округлением вверх до границы байта.
+    var alignedByteIndex: Int { bitIndex == 0 ? byteIndex : byteIndex + 1 }
+
     func readAlignedByte() throws -> UInt8 {
         guard byteIndex < data.count else {
             throw TarError.message("Unexpected end of stored DEFLATE block")
@@ -140,6 +143,9 @@ private final class InflateDecoder {
         reader = BitReader(data: data)
         self.onData = onData
     }
+
+    /// Сколько входных байт потребил декодер (до границы байта после финального блока).
+    var consumedBytes: Int { reader.alignedByteIndex }
 
     func decode() throws {
         var finalBlock = false
@@ -629,60 +635,81 @@ final class GzipTarExtractor {
         guard bytes.count > 18 else {
             throw TarError.message("Файл архива слишком мал или повреждён")
         }
-        guard bytes[0] == 0x1F && bytes[1] == 0x8B && bytes[2] == 8 else {
-            throw TarError.message("Это не gzip-архив")
-        }
-        let flags = bytes[3]
-        var pos = 10
-        if (flags & 0x04) != 0 {
-            guard pos + 2 <= bytes.count else { throw TarError.message("Битый заголовок gzip") }
-            let extraLength = Int(bytes[pos]) | Int(bytes[pos + 1]) << 8
-            pos += 2 + extraLength
-        }
-        if (flags & 0x08) != 0 {
-            while pos < bytes.count && bytes[pos] != 0 { pos += 1 }
-            pos += 1
-        }
-        if (flags & 0x10) != 0 {
-            while pos < bytes.count && bytes[pos] != 0 { pos += 1 }
-            pos += 1
-        }
-        if (flags & 0x02) != 0 {
-            pos += 2
-        }
-        guard pos < bytes.count - 8 else {
-            throw TarError.message("В gzip-архиве нет данных")
-        }
-        let trailerStart = bytes.count - 8
-        let expectedCRC = Self.le32(bytes, trailerStart)
-        let expectedSize = Self.le32(bytes, trailerStart + 4)
-        let payload = Array(bytes[pos..<trailerStart])
-
         let sink = TarSink(root: destination)
         let crcTable = Self.makeCRCTable()
-        var crc: UInt32 = 0xFFFF_FFFF
         var totalOut: Int64 = 0
+        var offset = 0
+        var memberCount = 0
 
-        let inflater = InflateDecoder(data: payload) { chunk in
-            for byte in chunk {
-                crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        // gzip-файл может состоять из нескольких склеенных членов: так собирается
+        // Alpine .apk (control.tar.gz + data.tar.gz) и некоторые tar.gz вообще.
+        // Идём по членам подряд и кормим tar-парсер единым потоком; TarSink сам
+        // пропускает нуль-блоки конца каждого под-архива.
+        while offset < bytes.count {
+            if bytes[offset...].allSatisfy({ $0 == 0 }) { break }
+            guard offset + 18 < bytes.count, bytes[offset] == 0x1F, bytes[offset + 1] == 0x8B, bytes[offset + 2] == 8 else {
+                throw TarError.message(memberCount == 0
+                    ? "Это не gzip-архив"
+                    : "Битый gzip-член №\(memberCount + 1) (смещение \(offset))")
             }
-            totalOut += Int64(chunk.count)
-            try sink.feed(chunk)
-            let value = expectedSize > 0 ? min(1.0, Double(totalOut) / Double(expectedSize)) : 0.0
-            progress(value, sink.entryCount, totalOut)
-        }
-        try inflater.decode()
+            let flags = bytes[offset + 3]
+            var pos = offset + 10
+            if (flags & 0x04) != 0 {
+                guard pos + 2 <= bytes.count else { throw TarError.message("Битый заголовок gzip") }
+                let extraLength = Int(bytes[pos]) | Int(bytes[pos + 1]) << 8
+                pos += 2 + extraLength
+            }
+            if (flags & 0x08) != 0 {
+                while pos < bytes.count && bytes[pos] != 0 { pos += 1 }
+                pos += 1
+            }
+            if (flags & 0x10) != 0 {
+                while pos < bytes.count && bytes[pos] != 0 { pos += 1 }
+                pos += 1
+            }
+            if (flags & 0x02) != 0 {
+                pos += 2
+            }
+            guard pos < bytes.count - 8 else {
+                throw TarError.message("В gzip-архиве нет данных")
+            }
 
+            let payload = Array(bytes[pos...])
+            var memberCRC: UInt32 = 0xFFFF_FFFF
+            var memberOut: Int64 = 0
+            let inflater = InflateDecoder(data: payload) { chunk in
+                for byte in chunk {
+                    memberCRC = crcTable[Int((memberCRC ^ UInt32(byte)) & 0xFF)] ^ (memberCRC >> 8)
+                }
+                memberOut += Int64(chunk.count)
+                totalOut += Int64(chunk.count)
+                try sink.feed(chunk)
+                let value = min(1.0, Double(totalOut) / Double(max(1, bytes.count) * 4))
+                progress(value, sink.entryCount, totalOut)
+            }
+            try inflater.decode()
+
+            let memberEnd = pos + inflater.consumedBytes
+            guard memberEnd + 8 <= bytes.count else {
+                throw TarError.message("Оборванный gzip-член №\(memberCount + 1): нет трейлера CRC")
+            }
+            let expectedCRC = Self.le32(bytes, memberEnd)
+            let expectedSize = Self.le32(bytes, memberEnd + 4)
+            guard (memberCRC ^ 0xFFFF_FFFF) == expectedCRC else {
+                throw TarError.message("Контрольная сумма архива не совпала (CRC32, член №\(memberCount + 1))")
+            }
+            if expectedSize > 0 && memberOut != Int64(expectedSize) {
+                throw TarError.message("Размер распакованного архива не совпал с ожидаемым (член №\(memberCount + 1))")
+            }
+            offset = memberEnd + 8
+            memberCount += 1
+        }
+
+        guard memberCount > 0 else {
+            throw TarError.message("В gzip-архиве нет данных")
+        }
         guard !sink.isMidEntry else {
             throw TarError.message("Архив оборвался на середине файла")
-        }
-        let finalCRC = crc ^ 0xFFFF_FFFF
-        guard finalCRC == expectedCRC else {
-            throw TarError.message("Контрольная сумма архива не совпала (CRC32)")
-        }
-        if expectedSize > 0 && totalOut != Int64(expectedSize) {
-            throw TarError.message("Размер распакованного архива не совпал с ожидаемым")
         }
         return ExtractionResult(entries: sink.entryCount, bytes: sink.extractedBytes)
     }

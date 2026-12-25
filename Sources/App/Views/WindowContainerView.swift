@@ -144,7 +144,6 @@ struct WindowContainerView: View {
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .gesture(windowDragGesture)
             .onTapGesture(count: 2) { windowManager.toggleMaximize(id: window.id) }
 
             WindowsTitleButton(symbol: "minus", size: 11, isClose: false,
@@ -161,14 +160,18 @@ struct WindowContainerView: View {
                 windowManager.closeWindow(id: window.id)
             }
         }
+        .simultaneousGesture(titleBarDragGesture)
         .frame(height: 40)
         .background(isFocused ? Color.white.opacity(0.09) : Color.white.opacity(0.05))
     }
 
-    private var windowDragGesture: some Gesture {
+    /// Драг за всю шапку (simultaneous — кнопки продолжают получать тапы).
+    /// Старт в зоне кнопок справа (3×46 pt) игнорируется: там клик, а не движение.
+    private var titleBarDragGesture: some Gesture {
         DragGesture(minimumDistance: 3)
             .onChanged { value in
                 guard !window.isMaximized else { return }
+                guard value.startLocation.x < displayFrame.size.width - 138 else { return }
                 if !isDragging {
                     dragStart = window.position
                     isDragging = true
@@ -195,18 +198,18 @@ struct WindowContainerView: View {
     private func resizeHandles(width: CGFloat, height: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-                .frame(width: 16, height: max(0, height - 44))
-                .offset(x: 0, y: 22)
+                .frame(width: 16, height: max(0, height - 56))
+                .offset(x: 0, y: 44)
                 .contentShape(Rectangle())
                 .gesture(resizeGesture(.left))
             Color.clear
-                .frame(width: 16, height: max(0, height - 44))
-                .offset(x: width - 16, y: 22)
+                .frame(width: 16, height: max(0, height - 56))
+                .offset(x: width - 16, y: 44)
                 .contentShape(Rectangle())
                 .gesture(resizeGesture(.right))
             Color.clear
-                .frame(width: max(0, width - 44), height: 14)
-                .offset(x: 22, y: 0)
+                .frame(width: max(0, width - 60), height: 8)
+                .offset(x: 30, y: 0)
                 .contentShape(Rectangle())
                 .gesture(resizeGesture(.top))
             Color.clear
@@ -216,9 +219,9 @@ struct WindowContainerView: View {
                 .gesture(resizeGesture(.bottom))
 
             cornerHandle(edge: [.left, .top], x: 0, y: 0, showGrip: false)
-            cornerHandle(edge: [.right, .top], x: width - 28, y: 0, showGrip: false)
-            cornerHandle(edge: [.left, .bottom], x: 0, y: height - 28, showGrip: false)
-            cornerHandle(edge: [.right, .bottom], x: width - 28, y: height - 28, showGrip: true)
+            cornerHandle(edge: [.right, .top], x: width - 24, y: 0, showGrip: false)
+            cornerHandle(edge: [.left, .bottom], x: 0, y: height - 24, showGrip: false)
+            cornerHandle(edge: [.right, .bottom], x: width - 24, y: height - 24, showGrip: true)
         }
         .frame(width: width, height: height, alignment: .topLeading)
     }
@@ -233,7 +236,7 @@ struct WindowContainerView: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(width: 28, height: 28)
+        .frame(width: 24, height: 24)
         .offset(x: x, y: y)
         .contentShape(Rectangle())
         .gesture(resizeGesture(edge))

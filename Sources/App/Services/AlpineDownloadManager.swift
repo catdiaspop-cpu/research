@@ -305,12 +305,21 @@ class AlpineDownloadManager: NSObject, ObservableObject {
             return
         }
         let rootfs = rootfsDirectory
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.staticBusyboxDownloading = false
                 guard let data = data, error == nil else {
                     self.staticBusyboxText = "Ошибка сети: \(error?.localizedDescription ?? "нет данных")"
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    self.staticBusyboxText = "Сервер ответил HTTP \(http.statusCode) вместо пакета"
+                    return
+                }
+                guard data.count > 18, data[0] == 0x1F, data[1] == 0x8B else {
+                    let snippet = String(decoding: data.prefix(60), as: UTF8.self)
+                    self.staticBusyboxText = "Сервер отдал не архив: \(snippet)"
                     return
                 }
                 let tmp = FileManager.default.temporaryDirectory
@@ -342,7 +351,11 @@ class AlpineDownloadManager: NSObject, ObservableObject {
                     self.runProbe()
                     self.updateSizes()
                 } catch {
-                    self.staticBusyboxText = "Ошибка установки: \(error.localizedDescription)"
+                    if let tarError = error as? TarError {
+                        self.staticBusyboxText = "Ошибка распаковки apk: \(tarError.messageText)"
+                    } else {
+                        self.staticBusyboxText = "Ошибка установки: \(error.localizedDescription)"
+                    }
                 }
             }
         }.resume()
