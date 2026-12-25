@@ -238,9 +238,16 @@ enum ArgumentTranslator {
 
 // MARK: - Диспетчер syscall'ов
 
+struct ExecRequest {
+    let path: String
+    let argv: [String]
+    let envp: [String]
+}
+
 enum SyscallOutcome {
     case value(Int64)
     case exit(Int32)
+    case exec(ExecRequest)
 }
 
 final class SyscallDispatcher {
@@ -277,6 +284,14 @@ final class SyscallDispatcher {
     var stdinEOF: Bool = false
     private var umaskValue: Int32 = 0o022
 
+    // --- Многопоточность и execve: параметры спавна (ставит раннер), реестр детей fork'а ---
+    var spawnCtx: UnsafeMutableRawPointer? = nil
+    var spawnFn: guest_syscall_fn_t? = nil
+    var spawnExecResolve: guest_exec_resolve_fn_t? = nil
+    private let registryLock = NSLock()
+    private var children: [Int64: UnsafeMutableRawPointer] = [:]
+    private var nextGuestTid: Int64 = 1000
+
     init(memory: GuestMemory, vfs: VirtualFS, cwd: String = "/root") {
         self.memory = memory
         self.vfs = vfs
@@ -286,6 +301,10 @@ final class SyscallDispatcher {
     /// Регистрирует mmap-область (образ/interp/стек) как валидную для гостевых указателей.
     func registerRegion(start: UInt64, length: Int) {
         regions.append((start: start, length: length))
+    }
+
+    func unregisterRegion(start: UInt64, length: Int) {
+        regions.removeAll { $0.start == start && $0.length == length }
     }
 
     /// Снимает все гостевые mmap-регионы после завершения процесса.
@@ -383,7 +402,7 @@ final class SyscallDispatcher {
 
     // MARK: Entry point
 
-    func handle(number: Int, args: [UInt64]) -> SyscallOutcome {
+    func handle(number: Int, args: [UInt64], afterPC: UInt64 = 0) -> SyscallOutcome {
         func a(_ i: Int) -> UInt64 { i < args.count ? args[i] : 0 }
         func s(_ i: Int) -> Int64 { Int64(bitPattern: a(i)) }
 
@@ -393,6 +412,8 @@ final class SyscallDispatcher {
         case 57: return sysClose(fd: Int(s(0)))
         case 62: return sysLseek(fd: Int(s(0)), offset: s(1), whence: Int32(s(2)))
         case 56: return sysOpenAt(dirfd: s(0), pathPtr: a(1), flags: Int32(s(2)), mode: a(3))
+        case 49: return sysChdir(pathPtr: a(0))
+        case 50: return sysFchdir(fd: Int(s(0)))
         case 80: return sysFstat(fd: Int(s(0)), bufPtr: a(1))
         case 79: return sysNewfstatat(dirfd: s(0), pathPtr: a(1), bufPtr: a(2), flags: Int(s(3)))
         case 61: return sysGetdents(fd: Int(s(0)), bufPtr: a(1), count: Int(s(2)))
@@ -414,7 +435,10 @@ final class SyscallDispatcher {
             if Int32(s(0)) == Darwin.getpid() { return ok(0) } // гость и хост — один процесс
             let rc = Darwin.kill(Int32(s(0)), Int32(s(1)))
             return rc < 0 ? failErrno() : ok(0)
-        case 93, 94: return .exit(Int32(s(0)))
+        case 93: return .exit(Int32(s(0)))
+        case 94:
+            guest_request_abort() // exit_group: останавливаем все потоки гостя
+            return .exit(Int32(s(0)))
         case 198: return sysSocket(domain: Int32(s(0)), typeRaw: Int32(s(1)), proto: Int32(s(2)))
         case 200: return sysBindLike(fd: Int(s(0)), addrPtr: a(1), addrLen: Int(s(2)), isConnect: false)
         case 203: return sysBindLike(fd: Int(s(0)), addrPtr: a(1), addrLen: Int(s(2)), isConnect: true)
@@ -427,7 +451,7 @@ final class SyscallDispatcher {
         case 207: return sysRecvfrom(fd: Int(s(0)), bufPtr: a(1), len: Int(s(2)), flags: Int32(s(3)), addrPtr: a(4), addrLenPtr: a(5))
         case 208: return sysSetsockopt(fd: Int(s(0)), level: Int32(s(1)), optname: Int32(s(2)), valPtr: a(3), valLen: Int(s(4)))
         case 209: return sysGetsockopt(fd: Int(s(0)), level: Int32(s(1)), optname: Int32(s(2)), valPtr: a(3), valLenPtr: a(4))
-        case 260: return fail(10) // wait4: детей нет — ECHILD
+        case 260: return sysWait4(pid: Int32(s(0)), statusPtr: a(1), options: Int32(s(2)))
         case 135:
             signalMask = a(1)
             return ok(0)
@@ -436,8 +460,10 @@ final class SyscallDispatcher {
         case 72: return sysPoll(ufdsPtr: a(0), nfds: Int(s(1)), timeoutMsRaw: Int32(s(2)))
         case 73: return sysPoll(ufdsPtr: a(0), nfds: Int(s(1)), timeoutMsRaw: 0) // ppoll: таймаут/sigmask упрощаем
         case 78: return sysReadlinkat(dirfd: s(0), pathPtr: a(1), bufPtr: a(2), bufsiz: Int(s(3)))
-        case 96: return ok(Int64(Darwin.getpid())) // set_tid_address
-        case 98: return ok(0) // futex: однопоточному гостю ждать некого
+        case 96:
+            guest_set_tid_address(a(0))
+            return ok(guest_current_tid())
+        case 98: return sysFutex(uaddr: a(0), op: Int32(s(1)), val: Int32(s(2)), timeoutPtr: a(3))
         case 115: return sysClockNanosleep(clockId: s(0), flags: Int32(s(1)), reqPtr: a(2), remPtr: a(3))
         case 123: return sysSchedGetaffinity(pid: Int32(s(0)), size: Int(s(1)), maskPtr: a(2))
         case 130, 131: return ok(0) // tkill/tgkill в однопроцессном мире — no-op
@@ -453,9 +479,11 @@ final class SyscallDispatcher {
         case 175: return ok(Int64(Darwin.geteuid()))
         case 176: return ok(Int64(Darwin.getgid()))
         case 177: return ok(Int64(Darwin.getegid()))
-        case 178: return ok(Int64(Darwin.getpid())) // gettid == pid
-        case 220, 435: return fail(38) // clone/clone3: потоки и форки — следующий этап
-        case 221: return fail(38) // execve: вложенный запуск — следующий этап
+        case 178: return ok(guest_current_tid())
+        case 220: return sysCloneCommon(flags: a(0), newsp: a(1), parentTidPtr: a(2), tls: a(3), childTidPtr: a(4), afterPC: afterPC)
+        case 435: return sysClone3(ptr: a(0), size: Int(s(1)), afterPC: afterPC)
+        case 221: return sysExecve(pathPtr: a(0), argvPtr: a(1), envpPtr: a(2))
+        case 281: return sysExecve(pathPtr: a(1), argvPtr: a(2), envpPtr: a(3)) // execveat (dfd игнорируем)
         case 233: return ok(0) // madvise
         case 261: return sysPrlimit64(pid: Int32(s(0)), resource: Int32(s(1)), newPtr: a(2), oldPtr: a(3))
         case 278: return sysGetrandom(bufPtr: a(0), buflen: Int(s(1)))
@@ -821,16 +849,10 @@ final class SyscallDispatcher {
         return ok(Int64(bitPattern: guestAddr))
     }
 
-    /// Патчит svc -> brk в исполняемом маппинге (AOT-перевод для библиотек ld.so).
+    /// Прямой AOT для библиотек, которые ld.so маппит сам: патчер моста переводит
+    /// svc в прямые вызовы стабов (при недоступности — fallback в brk внутри моста).
     private func patchExecutableSVC(ptr: UnsafeMutableRawPointer, length: Int) {
-        let words = length / 4
-        guard words > 0 else { return }
-        for i in 0..<words {
-            let word = ptr.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
-            if word & 0xFFE0_001F == 0xD400_0001 {
-                ptr.storeBytes(of: UInt32(0xD420_0000), toByteOffset: i * 4, as: UInt32.self)
-            }
-        }
+        _ = guest_patch_direct(ptr, length, 0)
     }
 
     private func sysMunmap(addr: UInt64, length: Int) -> SyscallOutcome {
@@ -972,7 +994,7 @@ final class SyscallDispatcher {
         _ = newPtr // установку лимитов игнорируем, только отчёт
         if oldPtr != 0 {
             // RLIMIT_STACK (3) ≈ нашему гостевому стеку, остальные — «без лимита».
-            let cur: UInt64 = resource == 3 ? 1024 * 1024 : UInt64.max
+            let cur: UInt64 = resource == 3 ? 8 * 1024 * 1024 : UInt64.max
             var bytes = [UInt8](repeating: 0, count: 16)
             for i in 0..<8 {
                 bytes[i] = UInt8((cur >> UInt64(i * 8)) & 0xFF)
@@ -1165,6 +1187,211 @@ final class SyscallDispatcher {
         let fits = Int(outLen)
         _ = writeGuestBytes(valPtr, Array(buffer[0..<min(fits, buffer.count)]))
         if valLenPtr != 0 { _ = writeGuestBytes(valLenPtr, [UInt8(outLen & 0xFF), UInt8((outLen >> 8) & 0xFF), 0, 0]) }
+        return ok(0)
+    }
+
+    // MARK: - Потоки, процессы, execve
+
+    @discardableResult
+    private func writeU32(_ addr: UInt64, _ value: UInt32) -> Bool {
+        writeGuestBytes(addr, [
+            UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF),
+            UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF),
+        ])
+    }
+
+    private func sysFutex(uaddr: UInt64, op: Int32, val: Int32, timeoutPtr: UInt64) -> SyscallOutcome {
+        let opBase = op & 0x7F
+        switch opBase {
+        case 0: // FUTEX_WAIT: опросная модель (WAKE ничего не меняет — ждём смены значения)
+            guard let ptr = hostPointer(forGuest: uaddr, length: 4) else { return fail(14) }
+            let expected = UInt32(bitPattern: val)
+            var deadline: Date? = nil
+            if timeoutPtr != 0, let tb = readGuestBytes(timeoutPtr, 16), tb.count == 16 {
+                var sec: Int64 = 0
+                var nsec: Int64 = 0
+                for i in 0..<8 {
+                    sec |= Int64(tb[i]) << UInt64(i * 8)
+                    nsec |= Int64(tb[8 + i]) << UInt64(i * 8)
+                }
+                if sec > 0 || nsec > 0 {
+                    deadline = Date().addingTimeInterval(Double(sec) + Double(nsec) / 1e9)
+                }
+            }
+            while true {
+                let current = ptr.loadUnaligned(fromByteOffset: 0, as: UInt32.self)
+                if current != expected { return fail(11) } // EAGAIN: значение изменилось, musl перечитает лок
+                if let deadline = deadline, Date() >= deadline { return fail(110) } // ETIMEDOUT
+                if guest_aborted() != 0 { return fail(4) } // EINTR
+                guest_heartbeat_bump()
+                Darwin.usleep(100)
+            }
+        default:
+            return ok(0) // FUTEX_WAKE / FUTEX_REQUEUE и прочие
+        }
+    }
+
+    private func copyGuestStack(from parentSp: UInt64, to top: UInt64) -> Int {
+        let maxCopy = 256 * 1024
+        var copied = 0
+        while copied < maxCopy {
+            let chunkAddr = parentSp + UInt64(copied)
+            guard let src = hostPointer(forGuest: chunkAddr, length: 4096) else { break }
+            let destAddr = top - UInt64(copied + 4096)
+            guard let dest = UnsafeMutableRawPointer(bitPattern: UInt(destAddr)) else { break }
+            dest.copyMemory(from: src, byteCount: 4096)
+            copied += 4096
+        }
+        return copied
+    }
+
+    private func sysCloneCommon(flags: UInt64, newsp: UInt64, parentTidPtr: UInt64,
+                                tls: UInt64, childTidPtr: UInt64, afterPC: UInt64) -> SyscallOutcome {
+        guard let fn = spawnFn, let ex = spawnExecResolve, let ctx = spawnCtx else { return fail(38) }
+        guard afterPC != 0 else { return fail(22) }
+        var regs = [UInt64](repeating: 0, count: 21)
+        var parentSp: UInt64 = 0
+        regs.withUnsafeMutableBufferPointer { buf in
+            guest_clone_snapshot(buf.baseAddress, &parentSp)
+        }
+        let isThread = (flags & 0x100) != 0 || (flags & 0x10000) != 0 // CLONE_VM | CLONE_THREAD
+        registryLock.lock()
+        let tid = nextGuestTid
+        nextGuestTid += 1
+        registryLock.unlock()
+
+        var childSp = newsp
+        if newsp == 0 {
+            // Fork-стиль: общая память, но собственный стек с копией живых кадров родителя.
+            guard let mapped = guest_mmap_any(1024 * 1024 + 4096) else { return fail(12) }
+            _ = guest_mprotect(mapped, 4096, 0)
+            let newBase = mapped.advanced(by: 4096)
+            let newBaseAddr = UInt64(UInt(bitPattern: newBase))
+            registerRegion(start: newBaseAddr, length: 1024 * 1024)
+            let top = newBaseAddr + UInt64(1024 * 1024)
+            let copied = copyGuestStack(from: parentSp, to: top)
+            childSp = top &- UInt64(copied)
+            if copied > 0 && regs[19] >= parentSp && regs[19] < parentSp + UInt64(copied) {
+                regs[19] &+= (childSp &- parentSp)
+            }
+        }
+        let hasTls: Int32 = (flags & 0x80000) != 0 ? 1 : 0     // CLONE_SETTLS
+        let ctidPtr: UInt64 = (flags & 0x1000000) != 0 ? childTidPtr : 0  // CLONE_CHILD_SETTID
+        let clearPtr: UInt64 = (flags & 0x200000) != 0 ? childTidPtr : 0  // CLONE_CHILD_CLEARTID
+        let handle: UnsafeMutableRawPointer? = regs.withUnsafeBufferPointer { buf in
+            guest_spawn_thread(afterPC, childSp, tls, hasTls, ctidPtr, clearPtr,
+                               buf.baseAddress, tid, fn, ex, ctx)
+        }
+        guard let handle = handle else { return fail(11) } // EAGAIN
+        if (flags & 0x100000) != 0 && parentTidPtr != 0 { // CLONE_PARENT_SETTID
+            _ = writeU32(parentTidPtr, UInt32(bitPattern: Int32(tid)))
+        }
+        if !isThread {
+            registryLock.lock()
+            children[tid] = handle
+            registryLock.unlock()
+        }
+        return ok(tid)
+    }
+
+    private func sysClone3(ptr: UInt64, size: Int, afterPC: UInt64) -> SyscallOutcome {
+        guard size >= 80, let bytes = readGuestBytes(ptr, 88), bytes.count == 88 else { return fail(22) }
+        func u64(_ off: Int) -> UInt64 {
+            var v: UInt64 = 0
+            for i in 0..<8 { v |= UInt64(bytes[off + i]) << UInt64(i * 8) }
+            return v
+        }
+        let flags = u64(0)
+        let childTidPtr = u64(16)
+        let parentTidPtr = u64(24)
+        let stack = u64(40)
+        let stackSize = u64(48)
+        let tls = u64(56)
+        let newsp = stack == 0 ? 0 : stack &+ stackSize
+        return sysCloneCommon(flags: flags, newsp: newsp, parentTidPtr: parentTidPtr,
+                              tls: tls, childTidPtr: childTidPtr, afterPC: afterPC)
+    }
+
+    private func sysWait4(pid: Int32, statusPtr: UInt64, options: Int32) -> SyscallOutcome {
+        let wnohang = (options & 1) != 0
+        while true {
+            registryLock.lock()
+            var candidates: [(tid: Int64, handle: UnsafeMutableRawPointer)] = []
+            if pid > 0 {
+                if let h = children[Int64(pid)] { candidates.append((Int64(pid), h)) }
+            } else {
+                candidates = children.map { ($0.key, $0.value) }
+            }
+            registryLock.unlock()
+            if candidates.isEmpty { return fail(10) } // ECHILD
+            for (tid, handle) in candidates {
+                if guest_thread_finished(handle) != 0 {
+                    let code = guest_thread_exit_code(handle)
+                    guest_thread_join(handle)
+                    registryLock.lock()
+                    children.removeValue(forKey: tid)
+                    registryLock.unlock()
+                    if statusPtr != 0 {
+                        _ = writeU32(statusPtr, UInt32(bitPattern: code) << 8)
+                    }
+                    return ok(tid)
+                }
+            }
+            if wnohang { return ok(0) }
+            if guest_aborted() != 0 { return fail(4) } // EINTR
+            guest_heartbeat_bump()
+            Darwin.usleep(1000)
+        }
+    }
+
+    private func readStringPtrArray(_ ptr: UInt64) -> [String]? {
+        if ptr == 0 { return [] }
+        var result: [String] = []
+        for i in 0..<256 {
+            guard let b = readGuestBytes(ptr + UInt64(i * 8), 8), b.count == 8 else { return nil }
+            var v: UInt64 = 0
+            for k in 0..<8 { v |= UInt64(b[k]) << UInt64(k * 8) }
+            if v == 0 { break }
+            guard let s = readGuestCString(v) else { return nil }
+            result.append(s)
+        }
+        return result
+    }
+
+    private func fileHasELFMagic(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        guard let data = try? fh.read(upToCount: 4), data.count == 4 else { return false }
+        let bytes = [UInt8](data)
+        return bytes[0] == 0x7F && bytes[1] == 0x45 && bytes[2] == 0x4C && bytes[3] == 0x46
+    }
+
+    private func sysExecve(pathPtr: UInt64, argvPtr: UInt64, envpPtr: UInt64) -> SyscallOutcome {
+        guard let path = readGuestCString(pathPtr), !path.isEmpty else { return fail(14) }
+        guard let normalized = resolveLinuxPath(dirfd: -100, path: path) else { return fail(2) }
+        let url = vfs.url(forNormalized: normalized)
+        guard FileManager.default.fileExists(atPath: url.path) else { return fail(2) }
+        guard fileHasELFMagic(url) else { return fail(8) } // ENOEXEC
+        guard let argv = readStringPtrArray(argvPtr), let envp = readStringPtrArray(envpPtr) else { return fail(14) }
+        let finalArgv = argv.isEmpty ? [path] : argv
+        return .exec(ExecRequest(path: normalized, argv: finalArgv, envp: envp))
+    }
+
+    private func sysChdir(pathPtr: UInt64) -> SyscallOutcome {
+        guard let path = readGuestCString(pathPtr), !path.isEmpty else { return fail(14) }
+        guard let normalized = resolveLinuxPath(dirfd: -100, path: path) else { return fail(2) }
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: vfs.url(forNormalized: normalized).path, isDirectory: &isDir)
+        if !exists { return fail(2) }
+        if !isDir.boolValue { return fail(20) } // ENOTDIR
+        cwd = normalized
+        return ok(0)
+    }
+
+    private func sysFchdir(fd: Int) -> SyscallOutcome {
+        guard let entry = fds[fd], let linuxPath = entry.linuxPath else { return fail(9) }
+        guard FileManager.default.fileExists(atPath: vfs.url(forNormalized: linuxPath).path) else { return fail(2) }
+        cwd = linuxPath
         return ok(0)
     }
 }

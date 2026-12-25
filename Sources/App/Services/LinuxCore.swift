@@ -459,7 +459,10 @@ enum SyscallTable {
         entry(261, "prlimit64", "getrlimit", "реализован (стек 8 МБ)"),
         entry(278, "getrandom", "getrandom", "реализован"),
         entry(291, "statx", "stat", "пока ENOSYS"),
-        entry(435, "clone3", "—", "пока ENOSYS"),
+        entry(435, "clone3", "—", "реализован в диспетчере (потоки)"),
+        entry(281, "execveat", "—", "реализован как execve"),
+        entry(49, "chdir", "chdir", "реализован в диспетчере"),
+        entry(50, "fchdir", "fchdir", "реализован в диспетчере"),
         entry(437, "openat2", "—", "пока ENOSYS"),
     ]
 

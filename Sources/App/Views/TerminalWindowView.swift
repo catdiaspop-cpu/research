@@ -565,7 +565,9 @@ struct TerminalWindowView: View {
         case 5:
             lines.append("— другой сигнал от гостя (SIGBUS/SIGFPE) на pc 0x\(String(outcome.faultPC, radix: 16)) —")
         case 6:
-            lines.append("— watchdog: гость завис (10 c без syscall'ов или больше 3 млн trap'ов подряд) —")
+            lines.append("— watchdog: гость завис (10 c без syscall'ов или больше 10 млн вызовов подряд) —")
+        case 7:
+            lines.append("— execve не удался: \(outcome.errorText ?? "неизвестная ошибка") —")
         default:
             lines.append("— процесс завершён (состояние \(outcome.faultKind)) —")
         }
