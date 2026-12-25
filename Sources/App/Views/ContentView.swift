@@ -9,11 +9,7 @@ struct ContentView: View {
     @AppStorage("openTerminalOnLaunch") private var openTerminalOnLaunch: Bool = false
     @AppStorage("virtualCursor") private var virtualCursor: Bool = true
     @AppStorage("floatingButtons") private var floatingButtons: Bool = true
-    @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
 
-    @State private var cursorPosition: CGPoint = .zero
-    @State private var cursorDragStart: CGPoint = .zero
-    @State private var isCursorDragging: Bool = false
     @State private var didInitialOpen: Bool = false
 
     var body: some View {
@@ -32,14 +28,19 @@ struct ContentView: View {
                 }
 
                 if virtualCursor {
-                    virtualCursorLayer(size: size)
+                    VirtualCursorView(containerSize: size)
                 }
 
                 VStack(spacing: 0) {
                     MenuBarView()
                     Spacer()
                     if showDock {
-                        TaskbarView()
+                        HStack {
+                            Spacer()
+                            DockView()
+                            Spacer()
+                        }
+                        .padding(.bottom, 10)
                     }
                 }
                 .frame(width: size.width, height: size.height)
@@ -143,50 +144,72 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
     }
+}
 
-    private func virtualCursorLayer(size: CGSize) -> some View {
-        let resolved = resolvedCursorPosition(in: size)
-        return ZStack {
-            Image(systemName: "cursorarrow")
-                .font(.system(size: 26))
-                .foregroundColor(.white)
-                .shadow(color: .black.opacity(0.55), radius: 3, x: 1, y: 2)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 1)
-                        .onChanged { value in
-                            if !isCursorDragging {
-                                cursorDragStart = resolvedCursorPosition(in: size)
-                                isCursorDragging = true
-                            }
-                            let sensitivity = CGFloat(min(max(cursorSensitivity, 0.3), 3.0))
-                            let target = CGPoint(
-                                x: cursorDragStart.x + value.translation.width * sensitivity,
-                                y: cursorDragStart.y + value.translation.height * sensitivity
-                            )
-                            cursorPosition = CGPoint(
-                                x: min(max(target.x, 8), max(16, size.width - 40)),
-                                y: min(max(target.y, DesktopLayout.menuBarHeight + 6),
-                                       max(DesktopLayout.menuBarHeight + 12, size.height - DesktopLayout.taskBarHeight - 36))
-                            )
-                        }
-                        .onEnded { _ in isCursorDragging = false }
-                )
-        }
-        .position(x: resolved.x + 14, y: resolved.y + 14)
-        .zIndex(1600)
+/// Виртуальный курсор. Состояние драга живёт в этом подвью — обновление
+/// кадра не пересобирает весь ContentView, поэтому курсор едет плавно.
+struct VirtualCursorView: View {
+    let containerSize: CGSize
+
+    @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
+    @State private var origin: CGPoint? = nil
+    @State private var dragTranslation: CGSize = .zero
+    @State private var isDragging: Bool = false
+
+    private var sensitivity: CGFloat {
+        CGFloat(min(max(cursorSensitivity, 0.3), 3.0))
     }
 
-    private func resolvedCursorPosition(in size: CGSize) -> CGPoint {
-        if cursorPosition == .zero {
-            return CGPoint(x: size.width * 0.68, y: size.height * 0.42)
-        }
-        return CGPoint(
-            x: min(max(cursorPosition.x, 8), max(16, size.width - 40)),
-            y: min(max(cursorPosition.y, DesktopLayout.menuBarHeight + 6),
-                   max(DesktopLayout.menuBarHeight + 12, size.height - DesktopLayout.taskBarHeight - 36))
+    private func defaultOrigin(in size: CGSize) -> CGPoint {
+        CGPoint(x: size.width * 0.68, y: size.height * 0.42)
+    }
+
+    private func clamped(_ point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, 8), max(16, containerSize.width - 40)),
+            y: min(max(point.y, DesktopLayout.menuBarHeight + 6),
+                   max(DesktopLayout.menuBarHeight + 12, containerSize.height - DesktopLayout.taskBarHeight - 36))
         )
+    }
+
+    private var currentPosition: CGPoint {
+        let base = origin ?? defaultOrigin(in: containerSize)
+        return clamped(CGPoint(
+            x: base.x + dragTranslation.width * sensitivity,
+            y: base.y + dragTranslation.height * sensitivity
+        ))
+    }
+
+    var body: some View {
+        let position = currentPosition
+        Image(systemName: "cursorarrow")
+            .font(.system(size: 26))
+            .foregroundColor(.white)
+            .shadow(color: .black.opacity(0.55), radius: 3, x: 1, y: 2)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if !isDragging {
+                            origin = origin ?? defaultOrigin(in: containerSize)
+                            isDragging = true
+                        }
+                        dragTranslation = value.translation
+                    }
+                    .onEnded { _ in
+                        if let origin = origin {
+                            self.origin = clamped(CGPoint(
+                                x: origin.x + dragTranslation.width * sensitivity,
+                                y: origin.y + dragTranslation.height * sensitivity
+                            ))
+                        }
+                        dragTranslation = .zero
+                        isDragging = false
+                    }
+            )
+            .position(x: position.x + 14, y: position.y + 14)
+            .zIndex(1600)
     }
 }
 

@@ -153,7 +153,7 @@ struct SettingsWindowView: View {
     private var generalSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             card {
-                toggleRow(icon: "dock.rectangle", title: "Показывать панель задач", subtitle: "Кнопка «Пуск» и список окон внизу экрана", binding: $showDock)
+                toggleRow(icon: "dock.rectangle", title: "Показывать Dock", subtitle: "Плавающая панель приложений внизу экрана", binding: $showDock)
                 divider
                 toggleRow(icon: "terminal", title: "Открывать терминал при запуске", subtitle: "Срабатывает при следующем старте приложения", binding: $openTerminalOnLaunch)
             }
@@ -162,7 +162,7 @@ struct SettingsWindowView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Ориентация", systemImage: "rectangle.rotate.90")
                         .font(.system(size: 13, weight: .medium))
-                    Text("Интерфейс рассчитан на горизонтальный экран: окна всегда остаются в его пределах, а разворот кнопкой в заголовке занимает весь рабочий стол между строкой меню и панелью задач.")
+                    Text("Интерфейс рассчитан на горизонтальный экран: окна всегда остаются в его пределах, а разворот кнопкой в заголовке занимает весь рабочий стол между строкой меню и Dock.")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

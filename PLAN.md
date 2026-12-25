@@ -298,3 +298,29 @@ Metal View (Linux-окна)
   таблица трансляции syscall'ов aarch64->Darwin, терминал и файлы поверх VirtualFS.
 - Следующий этап ядра: ELF-загрузчик в память процесса + патчинг `svc #0` на стабы
   трансляции, динамический линкер musl, затем сеть (epoll->kqueue), AOT-кэш, графика.
+
+---
+
+## 10. Этап 3 (сделано): возврат интерфейса + транслятор ядра v1
+
+- Интерфейс рабочего стола возвращён к этапу 1 (меню, Dock, иконки),
+  но окна — по просьбе пользователя: заголовок с названием слева,
+  кнопки Windows-стиля справа (свернуть/развернуть/закрыть), без светофоров.
+  Окна по-прежнему клампятся в пределах ландшафтного экрана.
+- Дрожание при перетаскивании исправлено архитектурно: drag/resize окон
+  и виртуальный курсор используют локальные @State-оффсеты, менеджер окон
+  обновляется один раз по завершении жеста (без публикаций на каждый кадр).
+- Транслятор: ELFLoader грузит PT_LOAD в GuestMemory (load bias для PIE),
+  находит svc #0 в исполняемых сегментах и патчит в brk.
+  SyscallDispatcher выполняет перевод Linux aarch64 -> Darwin:
+  openat (VFS-пути, перевод флагов), read/write/close/lseek, pipe2, dup/dup3,
+  fcntl, fstat/newfstatat (сборка Linux struct stat), getdents64 (синтез dirent64),
+  mmap/munmap/mprotect (перевод MAP_ANONYMOUS), brk (арена), uname,
+  clock_gettime/nanosleep (timespec мимо типов), getpid/yield/kill/exit,
+  сокеты AF_INET (перевод sockaddr_in Linux<->Darwin): socket/bind/connect/
+  listen/accept4/sendto/recvfrom/setsockopt/getsockopt.
+  clone/execve — пока ENOSYS (нужна модель процессов и JIT).
+- Проверка без исполнения гостевого кода: терминал `load` и `demo`
+  (openat/read/fstat/getdents через диспетчер), карточка ядра в Alpine-окне.
+- Дальше: JIT-страницы (Mach VM) + перехват brk после патча svc, исполнение
+  busybox, модель процессов (clone/execve/wait4), сигналы.

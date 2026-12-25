@@ -60,3 +60,11 @@ open LinuxARM.xcodeproj
 ```
 
 Детали архитектуры и roadmap — в [`PLAN.md`](PLAN.md).
+
+## Этап 3
+
+- Интерфейс этапа 1 (Dock, меню), окна — с Windows-кнопками справа без светофоров,
+  окна не выходят за экран, drag без дрожания (локальные оффсеты жестов).
+- Транслятор ядра v1: ELFLoader в гостевую память + патч svc→brk,
+  SyscallDispatcher (openat/read/write/mmap/brk/fstat/getdents64/сокеты AF_INET…).
+  В терминале: `load` — загрузить busybox, `demo` — прогнать вызовы через транслятор.

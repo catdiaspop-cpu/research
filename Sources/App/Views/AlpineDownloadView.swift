@@ -3,6 +3,7 @@ import SwiftUI
 struct AlpineDownloadView: View {
     @EnvironmentObject var manager: AlpineDownloadManager
     @EnvironmentObject var windowManager: WindowManager
+    @State private var kernelLines: [String] = []
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -12,6 +13,7 @@ struct AlpineDownloadView: View {
                 statsGrid
                 if manager.isReady {
                     probeCard
+                    kernelCard
                 }
                 cacheCard
                 actions
@@ -28,6 +30,62 @@ struct AlpineDownloadView: View {
             if manager.isReady && manager.probeResult == nil {
                 manager.runProbe()
             }
+        }
+    }
+
+    // MARK: - Ядро: подготовка образа
+
+    private var kernelCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Ядро: образ программы")
+                .font(.system(size: 14, weight: .semibold))
+            Text("Загружаем busybox в гостевую память, находим инструкции svc #0 и патчим их в brk — это шаг перед исполнением кода программы.")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: loadKernelImage) {
+                Label("Подгрузить busybox в гостевую память", systemImage: "cpu.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            ForEach(Array(kernelLines.enumerated()), id: \.0) { _, line in
+                Text(line)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.06))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
+    }
+
+    private func loadKernelImage() {
+        if manager.probeResult == nil { manager.runProbe() }
+        guard let probe = manager.probeResult, let busyboxPath = probe.busyboxLinuxPath else {
+            kernelLines = ["BusyBox не найден в RootFS"]
+            return
+        }
+        let vfs = VirtualFS(root: manager.rootfsDirectory)
+        let url = vfs.url(forNormalized: busyboxPath)
+        do {
+            let prog = try ELFLoader.load(fileURL: url)
+            var lines: [String] = []
+            lines.append("Загружен: \(busyboxPath)")
+            lines.append("Точка входа: 0x\(String(prog.entry, radix: 16))")
+            lines.append(prog.isStatic ? "Тип: статический (интерпретатор не нужен)" : "Интерпретатор: \(prog.interpreter ?? "—")")
+            lines.append("Сегментов: \(prog.segments.count) • образ: \(AlpineDownloadManager.formatBytes(Int64(prog.imageSpan)))")
+            lines.append("svc найдено: \(prog.svcSites.count) • запатчено в brk: \(prog.svcPatched)")
+            kernelLines = lines
+        } catch let error as GuestLoadError {
+            kernelLines = ["Ошибка загрузки: \(error.messageText)"]
+        } catch {
+            kernelLines = ["Ошибка загрузки: \(error.localizedDescription)"]
         }
     }
 

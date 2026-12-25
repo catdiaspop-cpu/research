@@ -8,6 +8,8 @@ struct TerminalWindowView: View {
     @State private var input: String = ""
     @State private var cwd: String = "/root"
     @State private var didBoot: Bool = false
+    @State private var loadedProgram: LoadedProgram?
+    @State private var dispatcher: SyscallDispatcher?
 
     private var vfs: VirtualFS { VirtualFS(root: manager.rootfsDirectory) }
 
@@ -121,8 +123,10 @@ struct TerminalWindowView: View {
             print("""
             Команды: help, alpine, ls [путь], cd <путь>, pwd, cat <файл>,
                      file <файл>, syscalls [номер], uname, whoami, echo <текст>,
-                     date, clear, exit
+                     load [бинарник], demo, date, clear, exit
             alpine — статус загрузки и проверка RootFS/ELF
+            load   — загрузить ELF в гостевую память и запатчить svc->brk
+            demo   — прогнать openat/read/fstat/getdents через транслятор
             ls/cd/cat/file работают по настоящей файловой системе внутри RootFS
             """)
         case "alpine":
@@ -153,6 +157,10 @@ struct TerminalWindowView: View {
             let formatter = DateFormatter()
             formatter.dateFormat = "EEE MMM d HH:mm:ss zzz yyyy"
             lines.append(formatter.string(from: Date()))
+        case "load":
+            _ = ensureLoaded(pathArg: arg)
+        case "demo":
+            runDemo()
         case "exit":
             if let window = windowManager.windows.first(where: { $0.type == .terminal }) {
                 windowManager.closeWindow(id: window.id)
@@ -311,4 +319,129 @@ struct TerminalWindowView: View {
         }
         lines.append("sh: \(cmd): not found")
     }
+
+    // MARK: - Загрузка ELF и демо транслятора
+
+    private func outcomeValue(_ outcome: SyscallOutcome) -> Int64 {
+        switch outcome {
+        case .value(let value): return value
+        case .exit(let code): return Int64(code)
+        }
+    }
+
+    private func ensureLoaded(pathArg: String) -> Bool {
+        if dispatcher != nil && pathArg.isEmpty {
+            if let prog = loadedProgram {
+                lines.append("Образ уже загружен: точка входа 0x\(String(prog.entry, radix: 16)), svc запатчено: \(prog.svcPatched)")
+            }
+            return true
+        }
+        let rawPath = pathArg.isEmpty ? "/bin/busybox" : pathArg
+        guard let normalized = vfs.normalize(rawPath, cwd: cwd) else {
+            lines.append("load: путь выходит за пределы RootFS")
+            return false
+        }
+        let url = vfs.url(forNormalized: normalized)
+        do {
+            let prog = try ELFLoader.load(fileURL: url)
+            loadedProgram = prog
+            let disp = SyscallDispatcher(memory: prog.memory, vfs: vfs, cwd: cwd)
+            dispatcher = disp
+            lines.append("Загружен \(normalized):")
+            lines.append("  точка входа: 0x\(String(prog.entry, radix: 16)) • bias: 0x\(String(prog.loadBias, radix: 16))")
+            lines.append(prog.isStatic ? "  тип: статический ELF (интерпретатор не нужен)" : "  интерпретатор: \(prog.interpreter ?? "—")")
+            lines.append("  сегментов: \(prog.segments.count) • образ: \(AlpineDownloadManager.formatBytes(Int64(prog.imageSpan)))")
+            lines.append("  svc найдено: \(prog.svcSites.count) • запатчено в brk: \(prog.svcPatched)")
+            lines.append("  scratch-область: 0x\(String(prog.scratchAddress, radix: 16)) (\(prog.scratchSize / 1024) KB)")
+            return true
+        } catch let error as GuestLoadError {
+            lines.append("load: \(error.messageText)")
+            return false
+        } catch {
+            lines.append("load: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func le16(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
+        guard offset + 1 < bytes.count else { return 0 }
+        return UInt16(bytes[offset]) | UInt16(bytes[offset + 1]) << 8
+    }
+
+    private func le32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+        guard offset + 3 < bytes.count else { return 0 }
+        return UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]) << 16 | UInt32(bytes[offset + 3]) << 24
+    }
+
+    private func le64(_ bytes: [UInt8], _ offset: Int) -> UInt64 {
+        guard offset + 7 < bytes.count else { return 0 }
+        var value: UInt64 = 0
+        for i in 0..<8 { value |= UInt64(bytes[offset + i]) << UInt64(i * 8) }
+        return value
+    }
+
+    private func runDemo() {
+        guard ensureLoaded(pathArg: "") else { return }
+        guard let prog = loadedProgram, let disp = dispatcher else { return }
+        disp.cwd = cwd
+        lines.append("— demo: выполняю syscall-вызовы через транслятор —")
+        let scratch = prog.scratchAddress
+        let pathAddr = scratch
+        let bufAddr = scratch + 1024
+        let statAddr = scratch + 8192
+        let dentsAddr = scratch + 16384
+        let mem = prog.memory
+        let atFdcwd: UInt64 = UInt64(bitPattern: -100)
+
+        // openat("/etc/os-release")
+        guard mem.writeCString(atGuestAddress: pathAddr, "/etc/os-release") else { return }
+        let fdRaw = outcomeValue(disp.handle(number: 56, args: [atFdcwd, pathAddr, 0, 0]))
+        guard fdRaw >= 0 else {
+            lines.append("openat -> ошибка \(-fdRaw)")
+            return
+        }
+        lines.append("openat(AT_FDCWD, \"/etc/os-release\", O_RDONLY) -> fd \(fdRaw)")
+        let nRead = outcomeValue(disp.handle(number: 63, args: [UInt64(fdRaw), bufAddr, 4096]))
+        if nRead > 0, let bytes = mem.readBytes(atGuestAddress: bufAddr, count: Int(nRead)) {
+            lines.append("read(fd, buf, 4096) -> \(nRead) байт:")
+            print(String(decoding: bytes, as: UTF8.self))
+        } else {
+            lines.append("read -> \(nRead)")
+        }
+        let stRc = outcomeValue(disp.handle(number: 80, args: [UInt64(fdRaw), statAddr]))
+        if stRc == 0, let statBytes = mem.readBytes(atGuestAddress: statAddr, count: 128) {
+            let mode = le32(statBytes, 16)
+            let size = Int64(bitPattern: le64(statBytes, 48))
+            lines.append("fstat(fd, buf) -> mode 0o\(String(mode, radix: 8)), size \(size) (Linux struct stat собран транслятором)")
+        }
+        _ = outcomeValue(disp.handle(number: 62, args: [UInt64(fdRaw), 0, 0]))
+        _ = outcomeValue(disp.handle(number: 57, args: [UInt64(fdRaw)]))
+
+        // getdents64 по /etc
+        guard mem.writeCString(atGuestAddress: pathAddr, "/etc") else { return }
+        let dirFdRaw = outcomeValue(disp.handle(number: 56, args: [atFdcwd, pathAddr, UInt64(0o200000), 0]))
+        guard dirFdRaw >= 0 else {
+            lines.append("openat(/etc, O_DIRECTORY) -> ошибка \(-dirFdRaw)")
+            return
+        }
+        let nDents = outcomeValue(disp.handle(number: 61, args: [UInt64(dirFdRaw), dentsAddr, 4096]))
+        if nDents > 0, let dents = mem.readBytes(atGuestAddress: dentsAddr, count: Int(nDents)) {
+            var names: [String] = []
+            var offset = 0
+            while offset + 19 <= dents.count {
+                let reclen = Int(le16(dents, offset + 16))
+                if reclen < 19 || offset + reclen > dents.count { break }
+                let nameBytes = Array(dents[(offset + 19)..<(offset + reclen)])
+                let nameEnd = nameBytes.firstIndex(of: 0) ?? nameBytes.count
+                names.append(String(decoding: nameBytes[0..<nameEnd], as: UTF8.self))
+                offset += reclen
+            }
+            lines.append("getdents64(/etc) -> \(nDents) байт, первые записи: \(names.prefix(10).joined(separator: ", "))")
+        } else {
+            lines.append("getdents64 -> \(nDents)")
+        }
+        _ = outcomeValue(disp.handle(number: 57, args: [UInt64(dirFdRaw)]))
+        lines.append("— demo завершён: вызовы выполнял транслятор поверх Darwin —")
+    }
+
 }

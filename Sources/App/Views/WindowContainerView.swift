@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Одно окно рабочего стола в стиле Windows: кнопки справа в заголовке,
-/// размер/позиция всегда внутри экрана, разворот на весь рабочий стол.
+/// Одно окно рабочего стола: заголовок слева (иконка + название),
+/// кнопки Windows-стиля справа (свернуть / развернуть / закрыть — без светофоров).
+/// Перетаскивание и ресайз — через локальные @State оффсеты: менеджер окон
+/// обновляется один раз в конце жеста, поэтому окно не «дрожит» при драге.
 struct WindowContainerView: View {
     let window: WindowModel
     let viewport: CGSize
@@ -10,8 +12,10 @@ struct WindowContainerView: View {
     @AppStorage("useTransparency") private var useTransparency: Bool = true
     @AppStorage("batterySaver") private var batterySaver: Bool = false
 
+    @State private var dragOffset: CGSize = .zero
     @State private var dragStart: CGPoint = .zero
     @State private var isDragging: Bool = false
+    @State private var resizeDelta: CGSize = .zero
     @State private var resizeStart: CGSize = .zero
     @State private var isResizing: Bool = false
 
@@ -25,24 +29,34 @@ struct WindowContainerView: View {
         DesktopLayout.usableHeight(screenHeight: viewport.height)
     }
 
+    /// Текущий размер с учётом локального (незакоммиченного) ресайза.
+    private var currentSize: CGSize {
+        let width = window.size.width + (isResizing ? resizeDelta.width : 0)
+        let height = window.size.height + (isResizing ? resizeDelta.height : 0)
+        return CGSize(
+            width: min(max(width, 280), max(280, viewport.width)),
+            height: min(max(height, 200), usableHeight)
+        )
+    }
+
     private var renderWidth: CGFloat {
-        window.isMaximized ? viewport.width : window.size.width
+        window.isMaximized ? viewport.width : currentSize.width
     }
 
     private var renderHeight: CGFloat {
-        window.isMaximized ? usableHeight : window.size.height
+        window.isMaximized ? usableHeight : currentSize.height
     }
 
-    private var renderX: CGFloat {
+    private var baseX: CGFloat {
         window.isMaximized ? 0 : window.position.x
     }
 
-    private var renderY: CGFloat {
+    private var baseY: CGFloat {
         window.isMaximized ? DesktopLayout.menuBarHeight : window.position.y
     }
 
     private var cornerRadius: CGFloat {
-        window.isMaximized ? 0 : 9
+        window.isMaximized ? 0 : 10
     }
 
     var body: some View {
@@ -60,8 +74,7 @@ struct WindowContainerView: View {
         )
         .shadow(color: .black.opacity(window.isMaximized ? 0 : (isFocused ? 0.42 : 0.25)),
                 radius: isFocused ? 22 : 10, x: 0, y: 8)
-        .position(x: renderX + renderWidth / 2, y: renderY + renderHeight / 2)
-        .zIndex(window.zIndex)
+        .offset(x: baseX + dragOffset.width, y: baseY + dragOffset.height)
         .overlay(alignment: .bottomTrailing) {
             if !window.isMaximized {
                 resizeHandle
@@ -81,7 +94,7 @@ struct WindowContainerView: View {
         }
     }
 
-    // MARK: - Заголовок (Windows style)
+    // MARK: - Заголовок: название слева, кнопки Windows справа
 
     private var titleBar: some View {
         HStack(spacing: 0) {
@@ -119,21 +132,26 @@ struct WindowContainerView: View {
     }
 
     private var windowDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        DragGesture(minimumDistance: 1)
             .onChanged { value in
                 guard !window.isMaximized else { return }
                 if !isDragging {
                     dragStart = window.position
                     isDragging = true
+                    if windowManager.focusedWindowID != window.id {
+                        windowManager.focusWindow(id: window.id)
+                    }
                 }
-                windowManager.focusWindow(id: window.id)
-                windowManager.moveWindow(
-                    id: window.id,
-                    to: CGPoint(x: dragStart.x + value.translation.width,
-                                y: dragStart.y + value.translation.height)
-                )
+                dragOffset = value.translation
             }
             .onEnded { _ in
+                guard isDragging else { return }
+                windowManager.moveWindow(
+                    id: window.id,
+                    to: CGPoint(x: dragStart.x + dragOffset.width,
+                                y: dragStart.y + dragOffset.height)
+                )
+                dragOffset = .zero
                 isDragging = false
             }
     }
@@ -145,20 +163,27 @@ struct WindowContainerView: View {
             .frame(width: 26, height: 26)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 1)
                     .onChanged { value in
                         if !isResizing {
                             resizeStart = window.size
                             isResizing = true
+                            if windowManager.focusedWindowID != window.id {
+                                windowManager.focusWindow(id: window.id)
+                            }
                         }
-                        windowManager.focusWindow(id: window.id)
+                        resizeDelta = value.translation
+                    }
+                    .onEnded { _ in
+                        guard isResizing else { return }
                         windowManager.resizeWindow(
                             id: window.id,
-                            to: CGSize(width: resizeStart.width + value.translation.width,
-                                       height: resizeStart.height + value.translation.height)
+                            to: CGSize(width: resizeStart.width + resizeDelta.width,
+                                       height: resizeStart.height + resizeDelta.height)
                         )
+                        resizeDelta = .zero
+                        isResizing = false
                     }
-                    .onEnded { _ in isResizing = false }
             )
     }
 

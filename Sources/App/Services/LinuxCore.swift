@@ -113,10 +113,20 @@ struct VirtualFS {
 
 // MARK: - ELF64 (aarch64)
 
+struct ELFSegment {
+    let offset: UInt64
+    let vaddr: UInt64
+    let filesz: UInt64
+    let memsz: UInt64
+    let flags: UInt32
+}
+
 struct ELFInfo {
     let bits: Int
     let endian: String
     let elfType: String
+    let elfTypeCode: Int
+    let segments: [ELFSegment]
     let machine: String
     let machineCode: Int
     let isAArch64: Bool
@@ -190,6 +200,7 @@ enum ELFParser {
 
         var interpreter: String?
         var loadSegments = 0
+        var segments: [ELFSegment] = []
         if phCount > 0 && phEntrySize >= 56 && phoff > 0 {
             for index in 0..<phCount {
                 let offset = phoff + index * phEntrySize
@@ -197,6 +208,13 @@ enum ELFParser {
                 let programType = try readU32(offset)
                 if programType == 1 {
                     loadSegments += 1
+                    segments.append(ELFSegment(
+                        offset: try readU64(offset + 8),
+                        vaddr: try readU64(offset + 16),
+                        filesz: try readU64(offset + 32),
+                        memsz: try readU64(offset + 40),
+                        flags: UInt32(try readU32(offset + 4))
+                    ))
                 } else if programType == 3 { // PT_INTERP
                     let interpOffset = Int(clamping: try readU64(offset + 8))
                     let interpSize = Int(clamping: try readU64(offset + 32))
@@ -231,6 +249,8 @@ enum ELFParser {
             bits: 64,
             endian: littleEndian ? "little-endian" : "big-endian",
             elfType: typeName,
+            elfTypeCode: elfTypeCode,
+            segments: segments,
             machine: machineName,
             machineCode: machineCode,
             isAArch64: machineCode == 183,
