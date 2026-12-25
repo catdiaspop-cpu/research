@@ -1,0 +1,285 @@
+# План: Near-Native ARM64 Linux на iOS (Swift + Metal)
+
+> Цель: запустить Linux ARM64 (начиная с Alpine) на iOS почти нативно, без эмуляции CPU.
+> CPU один и тот же (ARM64), поэтому переводим только syscall'ы Linux -> Darwin и рисуем через свой Metal-движок.
+> Распространение: sideload (AltStore / SideStore), JIT по желанию для ускорения.
+
+---
+
+## 1. Графический стек Linux: что используют Ubuntu / Debian / Alpine
+
+У Ubuntu/Debian/Alpine нет одной библиотеки — это стек:
+
+```
+Приложение (GTK / Qt / SDL / игра)
+    |
+Тулкит: GTK3/GTK4, Qt5/Qt6, SDL2/SDL3, Electron
+    |
+Протокол дисплея: Wayland (современное) или X11 (классика)
+    |
+Mesa: libEGL, libGLESv2, libGL, libvulkan, libgbm
+    |
+Драйвер GPU: DRM/KMS (/dev/dri), GBM
+```
+
+### Что это значит для нас
+
+- **Ubuntu 22.04+ / Debian 12+**: по умолчанию GNOME на Wayland (Mutter), но X11 всё ещё жив (XWayland для старых приложений). Под капотом всё равно Mesa.
+- **Alpine**: сам по себе без графики, но с пакетами `mesa`, `weston`, `xfce`, `gtk+3.0`, `qt6`, `sdl` — тот же стек.
+- **Почти любое GUI-приложение** в итоге вызывает EGL + OpenGL ES / OpenGL / Vulkan.
+
+### Что нужно поддержать, чтобы работало "почти всё"
+
+Приоритет 1 (обязательно):
+- **EGL + OpenGL ES 2.0/3.0** — через них идут GTK, Qt, SDL, большинство игр и Electron. Это наш главный путь.
+- **Wayland-композитор** — `wl_compositor`, `wl_surface`, `wl_buffer` (shm + dmabuf), `xdg_shell`. Современные приложения.
+- **X11-сервер (минимум)** — `CreateWindow`, `MapWindow`, `PutImage`, `CopyArea`, Pixmap. Для старых X11-приложений + XWayland.
+
+Приоритет 2 (потом):
+- **Desktop OpenGL** — транслируем через GLES3 или Vulkan.
+- **Vulkan** — через MoltenVK (Vulkan -> Metal). Для KDE, современных игр.
+- **GBM / DRM фейк** — для приложений, которые лезут напрямую в `/dev/dri`. В контейнере почти не нужно.
+
+Вывод: если сделаем EGL/GLES на Metal + Wayland + X11, покроем 95% Linux GUI.
+
+---
+
+## 2. Архитектура приложения
+
+```
+SwiftUI Shell
+  - Терминал (SwiftTerm), файловый менеджер, настройки, пакеты
+  - Metal View для Linux-окон (CAMetalLayer, ProMotion, HDR P3)
+        |
+C Core (ObjC/C, не Swift — нужны mmap, сигналы, ассемблер-стабы)
+  - ELF Loader
+  - Syscall Translator (Linux ARM64 -> Darwin ARM64)
+  - AOT Cache (пред-переведённые бинарники)
+  - Virtual FS (/ -> ~/LinuxRoot/)
+  - Network (epoll -> kqueue)
+  - Threads/Signals (clone -> pthread, futex)
+        |
+Наши .so-обёртки в rootfs
+  - libEGL.so, libGLESv2.so (Metal)
+  - libvulkan.so (позже, MoltenVK)
+```
+
+### Почему это экономит батарею
+
+- CPU нативный, без эмуляции инструкций. JIT только по требованию.
+- GPU нативный Metal, без Mesa llvmpipe (софтвер на CPU).
+- AOT-кэш: перевод один раз при установке, не на каждый запуск.
+- Damage tracking в Wayland: перерисовываем только изменённые регионы.
+- Пауза `CADisplayLink`, когда нет кадров. ProMotion адаптивно.
+- Zero-copy импорт буферов через IOSurface / CVPixelBuffer.
+
+---
+
+## 3. Мелкие детали, которые могут всё сломать (чеклист)
+
+### ELF и загрузчик
+- [ ] PIE (Position Independent) vs non-PIE, `ET_EXEC` vs `ET_DYN`
+- [ ] `PT_LOAD`, `PT_INTERP`, `PT_GNU_RELRO`, `PT_GNU_STACK`
+- [ ] Динамический линкер: `ld-musl-aarch64.so.1` (Alpine) vs `ld-linux-aarch64.so.1` (Debian/Ubuntu glibc) — поддержать оба
+- [ ] `DT_NEEDED`, `RPATH`, `RUNPATH`, рекурсивная загрузка `.so`
+- [ ] Стек: `argv`, `envp`, `auxv` (AT_PHDR, AT_PAGESZ, AT_RANDOM, AT_HWCAP...)
+- [ ] `mmap` с `PROT_EXEC` в песочнице iOS — проверить, что sideload + JIT это разрешает
+
+### Syscall-транслятор
+- [ ] Номера syscall'ов Linux ARM64 != Darwin ARM64. Таблица соответствия.
+- [ ] Структуры: `stat`, `statfs`, `dirent`, `timespec`, `timeval`, `sockaddr`, `pollfd`, `epoll_event` — layout разный!
+- [ ] Пути: Linux `/bin`, `/etc`, `/proc` -> `~/LinuxRoot/bin` и т.д.
+- [ ] `openat`, `read`, `write`, `mmap`, `brk`, `mprotect`, `munmap`
+- [ ] `clone` (Linux) -> `pthread_create` (Darwin), флаги `CLONE_VM`, `CLONE_THREAD`, `CLONE_FS`...
+- [ ] `futex` — критично для потоков, Python, Node
+- [ ] TLS: `TPIDR_EL0`, `set_thread_area` — проверить, что Darwin даёт тот же регистр
+- [ ] `execve` — внутри гостя не должен вызывать Darwin exec, а грузить новый ELF через наш лоадер
+
+### Сигналы и потоки
+- [ ] Номера сигналов Linux != Darwin (SIGSEGV, SIGBUS, SIGCHLD...)
+- [ ] `sigaction`, `sigprocmask`, `rt_sigreturn`
+- [ ] `waitpid`, `fork` — iOS песочница режет fork, нужен свой fork через pthread + clone-эмуляция
+- [ ] `ptrace` внутри гостя — эмулировать фейк или запретить на MVP
+
+### Файловая система
+- [ ] `/proc/self`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/net/*` — фейковые файлы
+- [ ] `/dev/null`, `/dev/zero`, `/dev/fd/*`, `/dev/pts/*` — фейк
+- [ ] `/sys`, `/dev/dri` — фейк для Mesa/EGL, чтобы не падали
+- [ ] Симлинки, права, `+x` бит (APFS на iOS его не хранит как Linux — не полагаемся)
+- [ ] Case sensitivity, длинные имена
+
+### Сеть
+- [ ] `socket`, `connect`, `bind`, `listen`, `accept`, `sendto`, `recvfrom`
+- [ ] `epoll` -> `kqueue` (важно для батареи)
+- [ ] `setsockopt` / `getsockopt` — опции разные
+- [ ] DNS: `/etc/resolv.conf`, `/etc/hosts` фейк + системный резолвер iOS
+- [ ] IPv4 + IPv6, non-blocking, `SO_REUSEADDR` и т.д.
+- [ ] Raw sockets — не поддерживаем (iOS не даст), для MVP не нужны
+
+### Графика (OpenGL ES обёртка)
+- [ ] EGL: `eglGetDisplay`, `eglInitialize`, `eglChooseConfig`, `eglCreateContext`, `eglMakeCurrent`, `eglSwapBuffers`
+- [ ] GLES: контекст, framebuffer, текстуры, шейдеры, `glViewport`, `glClear`, `glDraw*`
+- [ ] `eglSwapBuffers` -> `CAMetalLayer.nextDrawable`, vsync
+- [ ] Расширения: `EGL_EXT_platform_wayland`, `GL_EXT_*` — что отдаём приложению
+- [ ] ANGLE vs свой транслятор: начать с ANGLE для совместимости, потом оптимизировать
+- [ ] Защита наших `.so` от перезаписи при `apk upgrade` / `apt upgrade` (положить в `/usr/local/lib` с приоритетом или `LD_PRELOAD`)
+
+### musl (Alpine) vs glibc (Debian/Ubuntu)
+- [ ] Alpine: musl, маленький, быстрый старт. Первый таргет.
+- [ ] Debian/Ubuntu: glibc, больше, сложнее линкер. Второй таргет после Alpine.
+- [ ] Проверить, что syscall-транслятор не зависит от libc, только от ядра.
+
+### Обновления и хранение
+- [ ] Rootfs отдельно от app bundle: `~/Documents/LinuxRoot/` — обновление приложения не трёт Linux
+- [ ] `apk` (Alpine) уже делает дельту — используем его
+- [ ] Для наших файлов: `manifest.json` с хэшами, качаем только недостающее
+- [ ] AOT-кэш инвалидация по хэшу бинарника + версии транслятора
+- [ ] Хранилище: лимиты iOS, очистка кэша, резервная копия
+
+### Sideload / JIT / iOS-специфика
+- [ ] Entitlements: `get-task-allow`, JIT (SideStore + JitStreamer)
+- [ ] `mmap(PROT_EXEC)`, `mprotect` — проверить на целевой iOS
+- [ ] Background modes: сеть, обновления в фоне
+- [ ] Code signing: все наши `.so` должны быть подписаны или грузиться через наш лоадер, не через dyld
+- [ ] iOS обновления могут подрезать ptrace/mmap — держать fallback без JIT
+
+---
+
+## 4. Roadmap
+
+**Этап 0 — Проверка деталей (сейчас)**
+- Собрать таблицу syscall'ов Linux ARM64 vs Darwin ARM64
+- Проверить `mmap(PROT_EXEC)`, сигналы, TLS на sideload-сборке
+- Выбрать Alpine minirootfs aarch64 как базу
+
+**Этап 1 — CPU MVP**
+- ELF Loader (статика) + Syscall Translator (патч `svc #0` -> `bl stub`)
+- AOT-кэш: патчим при установке, сохраняем, грузим напрямую
+- Запуск `busybox` static, `hello world`
+- Virtual FS + `/proc` фейк
+
+**Этап 2 — Динамика и сеть**
+- Динамический линкер (musl), загрузка `.so`
+- Потоки (`clone`/`futex`), сигналы
+- Сеть (`socket`/`epoll->kqueue`), `apk update` изнутри
+- Alpine rootfs + `apk` дельта-обновления
+
+**Этап 3 — Графика**
+- EGL/GLES обёртка на Metal (ANGLE сначала)
+- Wayland shm композитор: одно окно, перетаскивание, блюр
+- X11 минимум для XWayland
+- Тест: Alpine + `weston` / `gtk3-demo` / `sdl` демо
+
+**Этап 4 — Debian/Ubuntu**
+- glibc линкер, `apt` поддержка
+- Проверка, что наши `.so` не затираются при `apt upgrade`
+- Тест: Debian + Xfce / GNOME (XWayland)
+
+**Этап 5 — Полировка**
+- FileProvider интеграция с Files app
+- Клавиатура/мышь/трекпад, clipboard, drag & drop
+- ProMotion, HDR, анимации окон
+- Манифест-обновления, rollback
+
+---
+
+## 5. Риски
+
+- Apple может усилить песочницу в новых iOS — mitigation: fallback без JIT, только AOT + syscall-патч.
+- Самомодифицирующийся код (Python JIT) — mitigation: guard pages + перепатч при записи в код.
+- Mesa/EGL ожидают `/dev/dri` — mitigation: фейковые файлы + наши `.so`.
+- `apk`/`apt` могут перезаписать наши библиотеки — mitigation: приоритетный путь + защита.
+
+---
+
+## 6. Почему Alpine первым
+
+- ~5 МБ minirootfs, ~150 МБ с GUI — качается за секунды, легко тестировать.
+- musl проще glibc, меньше зависимостей.
+- `apk` уже умеет дельта-обновления.
+- После Alpine легко добавить Debian/Ubuntu, потому что syscall-слой тот же, меняется только линкер и пакеты.
+
+---
+
+## 7. Своя графическая обёртка (Metal) + Оверлей
+
+### Своя обёртка, а не Mesa/ANGLE
+
+- Свои `libEGL.so` / `libGLESv2.so` на Metal: тонкий транслятор, только нужные вызовы, без лишнего.
+- ANGLE используем только как временный fallback для совместимости, потом заменяем на свой для экономии памяти/батареи.
+- Композитор окон свой: Wayland + X11 -> Metal слои, без Weston/Mutter внутри.
+
+### Мало памяти и батареи
+
+- Damage tracking: рисуем только изменённые регионы.
+- Zero-copy: IOSurface / CVPixelBuffer -> MTLTexture без копий.
+- Precompiled Metal shaders + pipeline cache, ASTC-текстуры.
+- Адаптивный ProMotion, пауза CADisplayLink когда idle, не рендерим перекрытые окна.
+- Нет софтверного рендера (llvmpipe) — всё на GPU.
+
+### Красивый ПК-интерфейс, но покрупнее
+
+- Масштаб 1.5x-2x для тача, крупные кнопки закрытия/сворачивания, удобные resize-хэндлы.
+- Скругления, тени, блюр за окном, пружинные анимации, тёмная/светлая тема.
+- Снап окон, виртуальные рабочие столы, док/панель как на macOS, но под палец.
+
+### Оверлей как в Minecraft-лаунчерах (Pojav / Winlator)
+
+Слои:
+```
+Metal View (Linux-окна)
+  + SwiftUI Overlay (прозрачный, поверх)
+    - Виртуальный курсор
+    - Плавающие кнопки (мышь, Esc, Tab, Ctrl, Alt, F1-F12, джойстик)
+    - Кнопка открытия клавиатуры
+    - Панель профилей
+```
+
+- **Курсор:** виртуальная мышь. Режимы: Touch (тап = клик), Trackpad (палец двигает курсор), Pointer Lock (для игр, захват).
+- **Кнопки:** перетаскиваемые, настраиваемые, сохраняются в профиль на каждое приложение. Как в Pojav: можно собрать свой набор под игру/приложение.
+- **Клавиатура:** два режима:
+  1. Системная iOS-клавиатура для ввода текста.
+  2. Кастомная оверлей-клавиатура: Esc, Tab, Ctrl, Alt, Shift, F-клавиши, стрелки — для ПК-приложений и игр.
+  Переключение одной кнопкой, трансляция в Linux keycode (X11/Wayland).
+- **Input Manager:** решает, куда идёт тап — в Linux как мышь/клавиатура или в оверлей как UI. Жесты: щипок, два пальца, долгое нажатие.
+- **Геймпад:** виртуальный джойстик + кнопки, поддержка физических контроллеров (GameController).
+
+Профили: на каждое Linux-приложение свой оверлей, масштаб, кнопки. Экспорт/импорт профилей.
+
+
+---
+
+## 8. ANGLE / MoltenVK: вес и минусы
+
+### Сколько весят (iOS arm64, release, stripped)
+
+- **ANGLE (Metal backend only):** ~8-15 МБ бинарник (libEGL + libGLESv2), ~20-30 МБ как XCFramework с символами. Рантайм память 50-150 МБ на контекст + шейдерный кэш.
+- **MoltenVK:** ~2-4 МБ dylib, рантайм 20-50 МБ. Намного легче ANGLE.
+
+Если собирать ANGLE только под Metal (без D3D, без OpenGL, без SwiftShader) — вес падает в разы. Ленивая загрузка: грузим только когда запустили GUI-приложение, в терминале не тратим память.
+
+### Alpine: консольный vs графический
+
+Консольного достаточно. Linux модульный:
+- База: `alpine-minirootfs-aarch64` ~3-5 МБ tar.gz, ~15-20 МБ в распаковке.
+- Графика — это просто пакеты: `apk add gtk+3.0 qt6 sdl mesa weston xfce` — ставятся поверх консоли по требованию.
+- Полный графический Alpine (~300-500 МБ) нам не нужен как образ, нужен как профиль: консоль + предустановленные GUI-пакеты для юзера.
+
+### Минусы ANGLE / MoltenVK и как фиксим
+
+**ANGLE:**
+- Тяжёлый, шейдерный компилятор жрёт CPU/батарею при первом запуске.
+- Лишние копии, не оптимален под tile-based Apple GPU.
+- Ждёт настоящий window system, нам нужен кастомный EGL под свой композитор.
+
+Фикс: slim-сборка только Metal, offline шейдеры (.metallib), pipeline cache на диск, свой EGL поверх.
+
+**MoltenVK:**
+- Не все Vulkan-фичи есть в Metal (geometry/tessellation, multiview) — фолбэк медленный.
+- Разная модель синхронизации Vulkan vs Metal — оверхед.
+- Трансляция команд каждый кадр.
+
+Фикс: для 2D-приложений (GTK/Qt/терминалы) используем свой тонкий GLES2, а не Vulkan. MoltenVK только для тяжёлых Vulkan-игр, грузим по требованию.
+
+**Общий фикс:** свой тонкий GLES2 для 90% GUI (лёгкий, быстрый), ANGLE/MoltenVK как fallback для сложных случаев.
+
