@@ -1,0 +1,9 @@
+*.xcodeproj/
+xcuserdata/
+*.xcuserdatad/
+DerivedData/
+build/
+*.ipa
+Payload/
+.DS_Store
+*.xcworkspace/xcuserdata/

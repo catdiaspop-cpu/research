@@ -1,0 +1,93 @@
+name: Build iOS (unsigned IPA)
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build (unsigned, for sideload re-signing)
+        run: |
+          set -uo pipefail
+          xcodebuild \
+            -project LinuxARM.xcodeproj \
+            -scheme LinuxARM \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build > build.log 2>&1
+          BUILD_STATUS=$?
+          tail -120 build.log
+          exit $BUILD_STATUS
+
+      - name: Report build errors (PR/commit comment)
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          python3 scripts/report_errors.py build.log errors.md || true
+          cat errors.md || true
+          PR_NUMBER=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr comment "$PR_NUMBER" --body-file errors.md || true
+            echo "commented on PR $PR_NUMBER"
+          else
+            jq -Rs '{body: .}' errors.md | curl -s -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/comments" \
+              -d @- || true
+            echo "commented on commit $GITHUB_SHA"
+          fi
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find ~/Library/Developer/Xcode/DerivedData -path '*Release-iphoneos/LinuxARM.app' -print -quit)"
+          echo "APP_PATH=$APP_PATH"
+          test -n "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry LinuxARM-unsigned.ipa Payload
+          ls -lh LinuxARM-unsigned.ipa
+          du -sh Payload/LinuxARM.app
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinuxARM-unsigned-ipa
+          path: LinuxARM-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
