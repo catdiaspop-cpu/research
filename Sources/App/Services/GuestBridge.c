@@ -1,3 +1,4 @@
+#define _XOPEN_SOURCE 700
 #include "BridgingHeader.h"
 
 #include <string.h>
@@ -41,7 +42,7 @@ __asm__(
     "    br x0\n"
 );
 
-static __darwin_arm_thread_state64 *guest_regs(void *uctx_) {
+static struct __darwin_arm_thread_state64 *guest_regs(void *uctx_) {
     ucontext_t *uc = (ucontext_t *)uctx_;
     return &uc->uc_mcontext->__ss;
 }
@@ -66,7 +67,7 @@ static void guest_signal(int sig, siginfo_t *info, void *uctx_) {
         _exit(128 + sig);
     }
 
-    __darwin_arm_thread_state64 *ss = guest_regs(uctx_);
+    struct __darwin_arm_thread_state64 *ss = guest_regs(uctx_);
     uint64_t pc = ss->__pc;
 
     if (sig == SIGTRAP) {
