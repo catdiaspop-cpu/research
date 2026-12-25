@@ -2,180 +2,204 @@ import SwiftUI
 
 struct MenuBarView: View {
     @EnvironmentObject var windowManager: WindowManager
-    @State private var showingMenu: String? = nil
+    @EnvironmentObject var downloadManager: AlpineDownloadManager
+    @AppStorage("useTransparency") private var useTransparency: Bool = true
+    @AppStorage("batterySaver") private var batterySaver: Bool = false
+
+    @State private var openMenu: String?
+
+    private var solidPanels: Bool { !useTransparency || batterySaver }
 
     var body: some View {
-        HStack(spacing: 16) {
-            // App name
+        HStack(spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "cpu.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.orange)
                 Text("LinuxARM")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12, weight: .bold))
             }
             .padding(.horizontal, 8)
 
-            // Menus - macOS style but touch friendly
-            HStack(spacing: 4) {
-                MenuButton(title: "File", isActive: showingMenu == "File") {
-                    showingMenu = showingMenu == "File" ? nil : "File"
-                }
-                MenuButton(title: "View", isActive: showingMenu == "View") {
-                    showingMenu = showingMenu == "View" ? nil : "View"
-                }
-                MenuButton(title: "Window", isActive: showingMenu == "Window") {
-                    showingMenu = showingMenu == "Window" ? nil : "Window"
-                }
-                MenuButton(title: "Help", isActive: showingMenu == "Help") {
-                    showingMenu = showingMenu == "Help" ? nil : "Help"
-                }
-            }
+            menuButton(title: "Файл", menu: "Файл")
+            menuButton(title: "Вид", menu: "Вид")
+            menuButton(title: "Окно", menu: "Окно")
+            menuButton(title: "Справка", menu: "Справка")
 
             Spacer()
 
-            // Right side
-            HStack(spacing: 12) {
-                Image(systemName: "wifi")
-                    .font(.system(size: 12))
-                Image(systemName: "battery.100")
-                    .font(.system(size: 12))
-                Text(currentTime())
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
+            HStack(spacing: 8) {
+                statusChip
                 Button(action: { windowManager.openWindow(type: .settings) }) {
                     Image(systemName: "gearshape")
                         .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                        .frame(width: 28, height: 26)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 8)
+        .frame(height: DesktopLayout.menuBarHeight)
+        .background(panelBackground)
         .overlay(
             Rectangle()
-                .frame(height: 0.5)
-                .foregroundColor(Color.white.opacity(0.2)),
+                .frame(height: 1)
+                .foregroundColor(Color.white.opacity(0.14)),
             alignment: .bottom
         )
+        .zIndex(2000)
+    }
+
+    @ViewBuilder
+    private var panelBackground: some View {
+        if solidPanels {
+            Color(red: 0.10, green: 0.10, blue: 0.12)
+        } else {
+            Rectangle().fill(.ultraThinMaterial)
+        }
+    }
+
+    private var statusChip: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(statusColor)
+                .frame(width: 7, height: 7)
+            Text("Alpine: \(downloadManager.statusText)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.07))
+        .cornerRadius(12)
+    }
+
+    private var statusColor: Color {
+        switch downloadManager.state {
+        case .ready: return .green
+        case .failed: return .red
+        case .downloading, .extracting: return .orange
+        default: return .gray
+        }
+    }
+
+    private func menuButton(title: String, menu: String) -> some View {
+        let isOpen = openMenu == menu
+        return Button(action: { openMenu = isOpen ? nil : menu }) {
+            Text(title)
+                .font(.system(size: 12, weight: isOpen ? .semibold : .regular))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(isOpen ? Color.white.opacity(0.16) : Color.clear)
+                .cornerRadius(5)
+        }
+        .buttonStyle(.plain)
         .overlay(alignment: .topLeading) {
-            if let menu = showingMenu {
-                MenuDropdownView(menu: menu, onClose: { showingMenu = nil })
-                    .offset(x: menuOffset(for: menu), y: 36)
+            if isOpen {
+                dropdown(for: menu)
+                    .offset(x: -2, y: DesktopLayout.menuBarHeight - 4)
             }
         }
     }
 
-    private func menuOffset(for menu: String) -> CGFloat {
-        switch menu {
-        case "File": return 90
-        case "View": return 140
-        case "Window": return 200
-        case "Help": return 270
-        default: return 90
-        }
-    }
-
-    private func currentTime() -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.string(from: Date())
-    }
-}
-
-struct MenuButton: View {
-    let title: String
-    let isActive: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(isActive ? Color.white.opacity(0.25) : Color.clear)
-                .cornerRadius(6)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct MenuDropdownView: View {
-    let menu: String
-    let onClose: () -> Void
-    @EnvironmentObject var windowManager: WindowManager
-
-    var body: some View {
+    @ViewBuilder
+    private func dropdown(for menu: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(items, id: \.title) { item in
+            ForEach(menuItems(for: menu), id: \.title) { item in
                 Button(action: {
                     item.action()
-                    onClose()
+                    openMenu = nil
                 }) {
-                    HStack {
+                    HStack(spacing: 8) {
                         if let icon = item.icon {
                             Image(systemName: icon)
                                 .font(.system(size: 12))
-                                .frame(width: 18)
+                                .frame(width: 16)
+                                .foregroundColor(.secondary)
                         }
                         Text(item.title)
-                            .font(.system(size: 13))
-                        Spacer()
+                            .font(.system(size: 12))
+                        Spacer(minLength: 12)
                         if let shortcut = item.shortcut {
                             Text(shortcut)
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Divider().padding(.horizontal, 8)
             }
         }
-        .frame(width: 220)
-        .background(.ultraThinMaterial)
-        .cornerRadius(10)
-        .shadow(color: .black.opacity(0.25), radius: 20, x: 0, y: 8)
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.white.opacity(0.2), lineWidth: 0.5)
-        )
+        .frame(width: 212)
+        .padding(.vertical, 5)
+        .background(solidPanels ? Color(red: 0.14, green: 0.14, blue: 0.17) : Color.clear)
+        .backgroundIfMaterial(solid: solidPanels)
+        .cornerRadius(9)
+        .shadow(color: .black.opacity(0.4), radius: 18, x: 0, y: 8)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.16), lineWidth: 1))
+        .zIndex(3000)
     }
 
-    struct Item {
+    private struct MenuItem {
         let title: String
         let icon: String?
         let shortcut: String?
         let action: () -> Void
     }
 
-    var items: [Item] {
+    private func menuItems(for menu: String) -> [MenuItem] {
         switch menu {
-        case "File":
+        case "Файл":
             return [
-                Item(title: "New Terminal", icon: "terminal", shortcut: "⌘T") { windowManager.openWindow(type: .terminal) },
-                Item(title: "Open Files", icon: "folder", shortcut: "⌘O") { windowManager.openWindow(type: .files) },
-                Item(title: "Alpine Manager", icon: "cpu.fill", shortcut: nil) { windowManager.openWindow(type: .alpine) },
+                MenuItem(title: "Открыть терминал", icon: "terminal", shortcut: nil) { windowManager.openWindow(type: .terminal) },
+                MenuItem(title: "Открыть файлы", icon: "folder", shortcut: nil) { windowManager.openWindow(type: .files) },
+                MenuItem(title: "Менеджер Alpine", icon: "cpu.fill", shortcut: nil) { windowManager.openWindow(type: .alpine) },
             ]
-        case "View":
+        case "Вид":
             return [
-                Item(title: "Settings", icon: "gearshape", shortcut: "⌘,") { windowManager.openWindow(type: .settings) },
-                Item(title: "Toggle Dock", icon: "dock.rectangle", shortcut: nil) {},
+                MenuItem(title: "Настройки", icon: "gearshape", shortcut: nil) { windowManager.openWindow(type: .settings) },
             ]
-        case "Window":
+        case "Окно":
             return [
-                Item(title: "Minimize", icon: "minus", shortcut: "⌘M") {},
-                Item(title: "Zoom", icon: "arrow.up.left.and.arrow.down.right", shortcut: nil) {},
+                MenuItem(title: "Свернуть активное окно", icon: "minus", shortcut: nil) {
+                    if let focused = windowManager.focusedWindowID {
+                        windowManager.minimizeWindow(id: focused)
+                    }
+                },
+                MenuItem(title: "Развернуть / восстановить", icon: "square", shortcut: nil) {
+                    if let focused = windowManager.focusedWindowID {
+                        windowManager.toggleMaximize(id: focused)
+                    }
+                },
+                MenuItem(title: "Закрыть активное окно", icon: "xmark", shortcut: nil) {
+                    if let focused = windowManager.focusedWindowID {
+                        windowManager.closeWindow(id: focused)
+                    }
+                },
             ]
-        case "Help":
+        case "Справка":
             return [
-                Item(title: "About LinuxARM", icon: "info.circle", shortcut: nil) { windowManager.openWindow(type: .settings) },
+                MenuItem(title: "О программе", icon: "info.circle", shortcut: nil) { windowManager.openWindow(type: .settings) },
             ]
         default:
             return []
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func backgroundIfMaterial(solid: Bool) -> some View {
+        if solid {
+            self
+        } else {
+            self.background(Rectangle().fill(.ultraThinMaterial))
         }
     }
 }

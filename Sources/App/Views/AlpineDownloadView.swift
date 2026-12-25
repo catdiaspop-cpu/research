@@ -6,11 +6,13 @@ struct AlpineDownloadView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 header
                 statusCard
-                progressSection
                 statsGrid
+                if manager.isReady {
+                    probeCard
+                }
                 cacheCard
                 actions
                 if showError {
@@ -19,8 +21,14 @@ struct AlpineDownloadView: View {
                 note
             }
             .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear { manager.updateSizes() }
+        .onAppear {
+            manager.updateSizes()
+            if manager.isReady && manager.probeResult == nil {
+                manager.runProbe()
+            }
+        }
     }
 
     private var showError: Bool {
@@ -33,13 +41,13 @@ struct AlpineDownloadView: View {
     private var header: some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 13)
+                RoundedRectangle(cornerRadius: 12)
                     .fill(LinearGradient(colors: [Color.orange, Color(red: 0.75, green: 0.35, blue: 0.05)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 50, height: 50)
+                    .frame(width: 48, height: 48)
                     .shadow(color: Color.orange.opacity(0.35), radius: 8, x: 0, y: 3)
                 Image(systemName: "cpu.fill")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 21, weight: .semibold))
                     .foregroundColor(.white)
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -102,9 +110,10 @@ struct AlpineDownloadView: View {
 
             if manager.state == .extracting {
                 thickProgress(value: manager.extractionProgress, tint: .green)
-                Text("Распаковываю rootfs в Documents/Alpine/rootfs… \(Int(manager.extractionProgress * 100))%")
+                Text(extractionDetail)
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
+                    .monospacedDigit()
             } else {
                 thickProgress(value: manager.progress, tint: progressTint)
                 Text(progressDetail)
@@ -115,8 +124,8 @@ struct AlpineDownloadView: View {
         }
         .padding(14)
         .background(Color.white.opacity(0.06))
-        .cornerRadius(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
 
     private var statusIcon: String {
@@ -154,10 +163,18 @@ struct AlpineDownloadView: View {
         return "\(Int(manager.progress * 100))%"
     }
 
+    private var extractionDetail: String {
+        let mb = Double(manager.extractionBytes) / (1024 * 1024)
+        if manager.extractionEntries > 0 || manager.extractionBytes > 0 {
+            return "Распаковка в Documents/Alpine/rootfs… \(String(format: "%.1f", mb)) MB • записей: \(manager.extractionEntries)"
+        }
+        return "Распаковка в Documents/Alpine/rootfs…"
+    }
+
     private var progressDetail: String {
         switch manager.state {
         case .ready:
-            return "Alpine \(manager.alpineVersion) готов. Можно открывать терминал."
+            return "Alpine \(manager.alpineVersion) готов: RootFS распакована и проверена."
         case .cached, .completed:
             return "\(manager.formattedSize) уже на диске — скачивать заново не нужно."
         case .paused:
@@ -174,7 +191,7 @@ struct AlpineDownloadView: View {
         case .failed:
             return "Проверьте сеть и попробуйте ещё раз."
         case .extracting:
-            return "Идёт распаковка…"
+            return extractionDetail
         }
     }
 
@@ -187,7 +204,7 @@ struct AlpineDownloadView: View {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(tint.gradient)
                     .frame(width: max(10, geo.size.width * CGFloat(min(max(value, 0), 1))), height: 12)
-                    .animation(.easeOut(duration: 0.25), value: value)
+                    .animation(.easeOut(duration: 0.2), value: value)
             }
         }
         .frame(height: 12)
@@ -195,16 +212,63 @@ struct AlpineDownloadView: View {
 
     // MARK: - Stats
 
-    private var progressSection: some View {
-        EmptyView()
-    }
-
     private var statsGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             StatCell(title: "Скачано", value: manager.formattedSize, icon: "arrow.down")
             StatCell(title: "Всего", value: manager.formattedTotal, icon: "doc")
             StatCell(title: "Скорость", value: manager.state == .downloading ? manager.formattedSpeed : "—", icon: "gauge.with.dots.needle.33percent")
             StatCell(title: "Осталось", value: manager.state == .downloading ? manager.formattedETA : "—", icon: "clock")
+        }
+    }
+
+    // MARK: - Проверка RootFS
+
+    @ViewBuilder
+    private var probeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Проверка RootFS")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button("Проверить ещё раз") { manager.runProbe() }
+                    .font(.system(size: 12))
+            }
+            if let probe = manager.probeResult {
+                probeRow("Система", probe.osName.map { name in probe.osVersion.map { "\(name) \($0)" } ?? name } ?? "—")
+                probeRow("BusyBox", probe.busyboxLinuxPath ?? "не найден")
+                if let elf = probe.busyboxELF {
+                    probeRow("ELF", elf.summary)
+                    probeRow("Линкер", elf.interpreter ?? "статический / не нужен")
+                    probeRow("Файл линкера", probe.interpreterPresent ? "на месте ✓" : "нет в RootFS")
+                    probeRow("Сегментов LOAD", "\(elf.loadSegmentCount)")
+                } else {
+                    probeRow("ELF", "не удалось разобрать")
+                }
+                probeRow("musl libc", probe.libcPresent ? "найдена ✓" : "не найдена")
+                probeRow("/bin/sh", probe.shTarget.map { "→ \($0)" } ?? "обычный файл")
+                probeRow("Готовность ядра", probe.ready ? "AArch64 ✓ можно грузить следующим этапом" : "нужна проверка")
+            } else {
+                Text("Нажмите «Проверить ещё раз» выше.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.06))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
+    }
+
+    private func probeRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.secondary)
+                .frame(width: 118, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12, design: .monospaced))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
         }
     }
 
@@ -220,20 +284,17 @@ struct AlpineDownloadView: View {
                     .font(.system(size: 12))
             }
 
-            cacheRow(label: "Кэш загрузки", value: manager.formattedCacheSize,
-                     systemImage: "internaldrive")
+            cacheRow(label: "Кэш загрузки", value: manager.formattedCacheSize, systemImage: "internaldrive")
             Divider().background(Color.white.opacity(0.08))
-            cacheRow(label: "RootFS", value: manager.formattedRootfsSize,
-                     systemImage: "folder")
+            cacheRow(label: "RootFS", value: manager.formattedRootfsSize, systemImage: "folder")
             Divider().background(Color.white.opacity(0.08))
-            cacheRow(label: "Всего занимает", value: manager.formattedUsed,
-                     systemImage: "cylinder.split.1by2")
+            cacheRow(label: "Всего занимает", value: manager.formattedUsed, systemImage: "cylinder.split.1by2")
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Путь: Documents/Alpine/cache/")
+                Text("Documents/Alpine/cache/")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                 Text(manager.fileName)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -254,8 +315,8 @@ struct AlpineDownloadView: View {
         }
         .padding(14)
         .background(Color.white.opacity(0.06))
-        .cornerRadius(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
     }
 
     private func cacheRow(label: String, value: String, systemImage: String) -> some View {
@@ -296,7 +357,7 @@ struct AlpineDownloadView: View {
                     secondaryButton(title: "Отмена", icon: "xmark") { manager.cancelDownload() }
                 }
             case .cached, .completed:
-                primaryButton(title: "Подготовить RootFS", icon: "shippingbox.fill") { manager.extractIfNeeded() }
+                primaryButton(title: "Распаковать RootFS", icon: "shippingbox.fill") { manager.extractIfNeeded() }
                 secondaryButton(title: "Скачать заново", icon: "arrow.clockwise") {
                     manager.clearCache()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { manager.startDownload() }
@@ -304,7 +365,7 @@ struct AlpineDownloadView: View {
             case .extracting:
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("Подождите, идёт распаковка…")
+                    Text("Идёт настоящая распаковка tar.gz…")
                         .font(.system(size: 13))
                         .foregroundColor(.secondary)
                 }
@@ -314,9 +375,12 @@ struct AlpineDownloadView: View {
                 primaryButton(title: "Открыть терминал", icon: "terminal.fill") {
                     windowManager.openWindow(type: .terminal)
                 }
-                secondaryButton(title: "Скачать заново", icon: "arrow.clockwise") {
-                    manager.clearAll()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { manager.startDownload() }
+                HStack(spacing: 10) {
+                    secondaryButton(title: "Файлы RootFS", icon: "folder") { windowManager.openWindow(type: .files) }
+                    secondaryButton(title: "Скачать заново", icon: "arrow.clockwise") {
+                        manager.clearAll()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { manager.startDownload() }
+                    }
                 }
             }
         }
@@ -356,11 +420,11 @@ struct AlpineDownloadView: View {
         }
         .padding(12)
         .background(Color.red.opacity(0.12))
-        .cornerRadius(12)
+        .cornerRadius(10)
     }
 
     private var note: some View {
-        Text("Файл кэшируется на устройстве: при повторном запуске скачивание не начинается заново. Пауза докачивает по HTTP Range, поэтому сеть не тратится дважды.")
+        Text("Скачанный tar.gz кэшируется и проверяется по CRC32 при распаковке. Пауза докачивает по HTTP Range без повторной траты трафика.")
             .font(.system(size: 11))
             .foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -391,7 +455,7 @@ struct StatCell: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.white.opacity(0.06))
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        .cornerRadius(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08), lineWidth: 1))
     }
 }

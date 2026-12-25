@@ -23,6 +23,9 @@ class AlpineDownloadManager: NSObject, ObservableObject {
     @Published var cacheSizeBytes: Int64 = 0
     @Published var rootfsSizeBytes: Int64 = 0
     @Published var lastError: String? = nil
+    @Published var extractionEntries: Int = 0
+    @Published var extractionBytes: Int64 = 0
+    @Published var probeResult: RootFSProbeResult? = nil
     @Published var selectedVersion: String
 
     let availableVersions = ["3.20.3", "3.20.2", "3.19.1"]
@@ -131,13 +134,19 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         updateSizes()
 
         if FileManager.default.fileExists(atPath: readyMarkerURL.path) {
-            state = .ready
-            progress = 1.0
-            extractionProgress = 1.0
-            let cached = fileSize(at: cachedFileURL)
-            bytesDownloaded = cached
-            totalBytes = cached
-            return
+            let markerText = (try? String(contentsOf: readyMarkerURL, encoding: .utf8)) ?? ""
+            if markerText.contains(alpineVersion) || markerText.isEmpty {
+                state = .ready
+                progress = 1.0
+                extractionProgress = 1.0
+                let cached = fileSize(at: cachedFileURL)
+                bytesDownloaded = cached
+                totalBytes = cached
+                probeResult = RootFSProbe.inspect(rootfsDirectory: rootfsDirectory)
+                return
+            }
+            // Маркер от другой версии Alpine — RootFS не соответствует выбранной версии
+            probeResult = nil
         }
 
         let cached = fileSize(at: cachedFileURL)
@@ -240,6 +249,9 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: readyMarkerURL)
         progress = 0
         extractionProgress = 0
+        extractionEntries = 0
+        extractionBytes = 0
+        probeResult = nil
         bytesDownloaded = 0
         totalBytes = 0
         lastError = nil
@@ -255,6 +267,9 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         createDirectories()
         progress = 0
         extractionProgress = 0
+        extractionEntries = 0
+        extractionBytes = 0
+        probeResult = nil
         bytesDownloaded = 0
         totalBytes = 0
         cacheSizeBytes = 0
@@ -263,37 +278,81 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         state = .idle
     }
 
+    func runProbe() {
+        guard FileManager.default.fileExists(atPath: rootfsDirectory.path) else { return }
+        probeResult = RootFSProbe.inspect(rootfsDirectory: rootfsDirectory)
+    }
+
     func extractIfNeeded() {
         guard fileSize(at: cachedFileURL) > 0 else { return }
         if FileManager.default.fileExists(atPath: readyMarkerURL.path) {
-            state = .ready
-            extractionProgress = 1.0
-            progress = 1.0
-            updateSizes()
-            return
+            let markerText = (try? String(contentsOf: readyMarkerURL, encoding: .utf8)) ?? ""
+            if markerText.contains(alpineVersion) || markerText.isEmpty {
+                if state != .ready {
+                    state = .ready
+                    extractionProgress = 1.0
+                    progress = 1.0
+                    updateSizes()
+                    runProbe()
+                }
+                return
+            }
         }
         state = .extracting
         extractionProgress = 0
+        extractionEntries = 0
+        extractionBytes = 0
+        lastError = nil
 
-        // NOTE: этап 1 — каркас rootfs. Настоящая распаковка tar.gz
-        // (с обработкой symlink/hardlink и прав) заменит этот блок следующим этапом.
+        let sourceURL = cachedFileURL
+        let destinationURL = rootfsDirectory
+        let markerURL = readyMarkerURL
+        let version = alpineVersion
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            for i in 1...10 {
-                Thread.sleep(forTimeInterval: 0.12)
-                DispatchQueue.main.async { self.extractionProgress = Double(i) / 10.0 }
-            }
-            let dirs = ["bin", "etc", "home", "lib", "sbin", "tmp", "usr", "var", "proc", "dev", "sys", "root"]
-            for d in dirs {
-                let url = self.rootfsDirectory.appendingPathComponent(d, isDirectory: true)
-                try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            }
-            try? "Alpine \(self.alpineVersion) ready\n".write(to: self.readyMarkerURL, atomically: true, encoding: .utf8)
-            DispatchQueue.main.async {
-                self.state = .ready
-                self.progress = 1.0
-                self.extractionProgress = 1.0
-                self.updateSizes()
+            do {
+                // Чистый старт: старая RootFS не должна смешиваться с новой
+                try? FileManager.default.removeItem(at: destinationURL)
+                try FileManager.default.createDirectory(at: destinationURL, withIntermediateDirectories: true, attributes: nil)
+                let data = try Data(contentsOf: sourceURL)
+                let extractor = GzipTarExtractor()
+                var lastReported: Double = -1
+                let result = try extractor.extract(data: data, to: destinationURL) { progressValue, entries, bytes in
+                    if progressValue - lastReported < 0.002 && progressValue < 1.0 { return }
+                    lastReported = progressValue
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.extractionProgress = progressValue
+                        self.extractionEntries = entries
+                        self.extractionBytes = bytes
+                    }
+                }
+                try "Alpine \(version) ready\nentries=\(result.entries)\n".write(to: markerURL, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.state = .ready
+                    self.progress = 1.0
+                    self.extractionProgress = 1.0
+                    self.extractionEntries = result.entries
+                    self.extractionBytes = result.bytes
+                    self.updateSizes()
+                    self.runProbe()
+                }
+            } catch {
+                let message: String
+                if let tarError = error as? TarError {
+                    message = tarError.messageText
+                } else {
+                    message = error.localizedDescription
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.state = .failed("Ошибка распаковки: \(message)")
+                    self.lastError = "Ошибка распаковки: \(message)"
+                    self.extractionProgress = 0
+                    self.updateSizes()
+                }
             }
         }
     }
