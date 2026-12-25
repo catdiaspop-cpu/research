@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 // MARK: - Результат запуска гостевого процесса
 
@@ -124,10 +125,15 @@ enum GuestProcessRunner {
             guest_munmap(UnsafeMutableRawPointer(bitPattern: UInt(image.hostBase)), image.length)
         }
 
-        guard let mainImage = mapImage(data: data, info: info, preferFixed: true) else {
+        let aotDir = rootfs.deletingLastPathComponent().appendingPathComponent("aot-cache", isDirectory: true)
+        guard let mappedMain = mapImage(data: data, info: info, preferFixed: true, aotCacheDir: aotDir) else {
             outcome.errorText = "Не удалось выделить память под образ (errno \(guest_last_errno())). На iOS исполнению кода нужен JIT-entitlement у приложения (сайдлоадер с JIT)."
             return outcome
         }
+        let mainImage = mappedMain.image
+        outcome.notes.append(mappedMain.fromCache
+            ? "AOT-кэш: главная программа уже переведена (svc→brk), взят закэшированный образ"
+            : "AOT: главная программа переведена сейчас (svc→brk) и закэширована для следующих запусков")
         if mainImage.fixedAtVaddr {
             outcome.notes.append("Образ загружен по родному адресу 0x\(String(mainImage.alignedMinVaddr, radix: 16))")
         } else if info.elfTypeCode == 2 {
@@ -151,15 +157,19 @@ enum GuestProcessRunner {
             do {
                 let interpData = try Data(contentsOf: interpURL)
                 let interpInfo = try ELFParser.parse(data: interpData)
-                guard let img = mapImage(data: interpData, info: interpInfo, preferFixed: false) else {
+                guard let mappedInterp = mapImage(data: interpData, info: interpInfo, preferFixed: false, aotCacheDir: aotDir) else {
                     unmap(mainImage)
                     outcome.errorText = "Не удалось загрузить интерпретатор \(interpPath) (errno \(guest_last_errno()))"
                     return outcome
                 }
+                let img = mappedInterp.image
                 interpImage = img
                 entryHost = img.entryHost
                 atBase = img.hostBase
                 outcome.notes.append("Динамический запуск: интерпретатор musl \(interpPath) по адресу 0x\(String(img.hostBase, radix: 16)), библиотеки он подгрузит сам через наши syscall'и")
+                outcome.notes.append(mappedInterp.fromCache
+                    ? "AOT-кэш: интерпретатор уже переведён, взят из кэша"
+                    : "AOT: интерпретатор переведён сейчас и закэширован")
             } catch {
                 unmap(mainImage)
                 outcome.errorText = "Интерпретатор \(interpPath) не читается как ELF"
@@ -168,7 +178,7 @@ enum GuestProcessRunner {
         }
 
         // Гостевой стек: строки сверху вниз, затем argc/argv/envpenv/auxv.
-        let stackSize = 1024 * 1024
+        let stackSize = 8 * 1024 * 1024
         guard let stackPtr = guest_mmap_any(stackSize) else {
             unmap(mainImage)
             if let interpImage = interpImage { unmap(interpImage) }
@@ -290,8 +300,43 @@ enum GuestProcessRunner {
         return outcome
     }
 
-    /// Маппит сегменты ELF в настоящую память, копирует данные и патчит svc -> brk.
-    private static func mapImage(data: Data, info: ELFInfo, preferFixed: Bool) -> MappedImage? {
+    /// AOT: возвращает образ файла с уже переведёнными svc->brk.
+    /// Ключ кэша — SHA-256 исходного файла: совпал хэш — берём готовый образ с диска,
+    /// не сканируем заново. Иначе патчим сейчас и кладём в кэш для следующих запусков.
+    private static func aotBytes(data: Data, info: ELFInfo, cacheDir: URL) -> (bytes: Data, fromCache: Bool) {
+        let key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cacheURL = cacheDir.appendingPathComponent(key + ".img")
+        if let cached = try? Data(contentsOf: cacheURL), cached.count == data.count {
+            return (cached, true)
+        }
+        var patched = [UInt8](data)
+        for segment in info.segments where (segment.flags & 1) == 1 && segment.filesz >= 4 {
+            var fileOff = Int(segment.offset)
+            let end = fileOff + Int(segment.filesz) - 4
+            while fileOff <= end && fileOff + 4 <= patched.count {
+                let word = UInt32(patched[fileOff])
+                    | UInt32(patched[fileOff + 1]) << 8
+                    | UInt32(patched[fileOff + 2]) << 16
+                    | UInt32(patched[fileOff + 3]) << 24
+                if word & svcMask == svcOpcode {
+                    // brk #0 = 0xD4200000, little-endian: 00 00 20 D4
+                    patched[fileOff] = 0x00
+                    patched[fileOff + 1] = 0x00
+                    patched[fileOff + 2] = 0x20
+                    patched[fileOff + 3] = 0xD4
+                }
+                fileOff += 4
+            }
+        }
+        let patchedData = Data(patched)
+        try? patchedData.write(to: cacheURL, options: .atomic)
+        return (patchedData, false)
+    }
+
+    /// Маппит сегменты ELF в настоящую память и копирует уже AOT-переведённые данные.
+    private static func mapImage(data: Data, info: ELFInfo, preferFixed: Bool, aotCacheDir: URL) -> (image: MappedImage, fromCache: Bool)? {
         let pageMask: UInt64 = ~UInt64(0xFFF)
         let alignedMin = (info.segments.map { $0.vaddr }.min() ?? 0) & pageMask
         let maxEndRaw = info.segments.map { $0.vaddr + $0.memsz }.max() ?? 0
@@ -314,26 +359,15 @@ enum GuestProcessRunner {
         let hostBase = UInt64(UInt(bitPattern: base))
         let bias = hostBase &- alignedMin
 
-        data.withUnsafeBytes { raw in
+        let (imageBytes, fromCache) = aotBytes(data: data, info: info, cacheDir: aotCacheDir)
+        imageBytes.withUnsafeBytes { raw in
             guard let srcBase = raw.baseAddress else { return }
             for segment in info.segments where segment.filesz > 0 {
                 let destOff = Int(segment.vaddr - alignedMin)
                 let srcOff = Int(segment.offset)
                 let count = Int(segment.filesz)
-                guard srcOff + count <= data.count, destOff + count <= length else { continue }
+                guard srcOff + count <= imageBytes.count, destOff + count <= length else { continue }
                 Darwin.memcpy(base.advanced(by: destOff), srcBase.advanced(by: srcOff), count)
-            }
-            for segment in info.segments where (segment.flags & 1) == 1 && segment.filesz >= 4 {
-                var address = segment.vaddr
-                let lastAddress = segment.vaddr + segment.filesz - 4
-                while address <= lastAddress {
-                    let hostOff = Int(address - alignedMin)
-                    let word = base.loadUnaligned(fromByteOffset: hostOff, as: UInt32.self)
-                    if word & svcMask == svcOpcode {
-                        base.storeBytes(of: brkOpcode, toByteOffset: hostOff, as: UInt32.self)
-                    }
-                    address += 4
-                }
             }
         }
 
@@ -361,7 +395,7 @@ enum GuestProcessRunner {
         }
 
         let entryVaddr = info.entry != 0 ? info.entry : alignedMin
-        return MappedImage(
+        return (image: MappedImage(
             hostBase: hostBase,
             bias: bias,
             alignedMinVaddr: alignedMin,
@@ -370,6 +404,6 @@ enum GuestProcessRunner {
             phNum: phNum,
             entryHost: entryVaddr &+ bias,
             fixedAtVaddr: fixed && bias == 0
-        )
+        ), fromCache: fromCache)
     }
 }

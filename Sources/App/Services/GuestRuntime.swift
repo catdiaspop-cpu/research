@@ -813,7 +813,24 @@ final class SyscallDispatcher {
         guard let ptr = resultPtr, UInt(bitPattern: ptr) != UInt.max else { return failErrno() }
         let guestAddr = UInt64(UInt(bitPattern: ptr))
         regions.append((start: guestAddr, length: length))
+        // Библиотеки, которые ld.so маппит сам, тоже содержат svc: приватный
+        // исполняемый файловый маппинг патчим в brk сразу при загрузке.
+        if (prot & 0x4) != 0 && darwinFd != -1 && (flags & 0x01) == 0 {
+            patchExecutableSVC(ptr: ptr, length: length)
+        }
         return ok(Int64(bitPattern: guestAddr))
+    }
+
+    /// Патчит svc -> brk в исполняемом маппинге (AOT-перевод для библиотек ld.so).
+    private func patchExecutableSVC(ptr: UnsafeMutableRawPointer, length: Int) {
+        let words = length / 4
+        guard words > 0 else { return }
+        for i in 0..<words {
+            let word = ptr.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+            if word & 0xFFE0_001F == 0xD400_0001 {
+                ptr.storeBytes(of: UInt32(0xD420_0000), toByteOffset: i * 4, as: UInt32.self)
+            }
+        }
     }
 
     private func sysMunmap(addr: UInt64, length: Int) -> SyscallOutcome {

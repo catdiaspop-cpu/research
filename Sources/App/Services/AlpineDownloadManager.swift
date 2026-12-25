@@ -295,6 +295,18 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         FileManager.default.fileExists(atPath: rootfsDirectory.appendingPathComponent("bin/busybox-static").path)
     }
 
+    /// Каталог AOT-кэша переведённых образов (рядом с rootfs, в Documents/Alpine/).
+    var aotCacheDirectory: URL {
+        rootfsDirectory.deletingLastPathComponent().appendingPathComponent("aot-cache", isDirectory: true)
+    }
+
+    func clearAOTCache() {
+        let url = aotCacheDirectory
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        updateSizes()
+    }
+
     func downloadStaticBusybox() {
         guard !staticBusyboxDownloading else { return }
         staticBusyboxDownloading = true
@@ -328,24 +340,44 @@ class AlpineDownloadManager: NSObject, ObservableObject {
                     try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
                     _ = try GzipTarExtractor().extract(data: data, to: tmp) { _, _, _ in }
                     let fm = FileManager.default
-                    var found: URL? = nil
+                    var allURLs: [URL] = []
                     if let enumerator = fm.enumerator(at: tmp, includingPropertiesForKeys: nil) {
                         for case let fileURL as URL in enumerator {
-                            if fileURL.lastPathComponent.contains("busybox") {
-                                found = fileURL
-                                break
-                            }
+                            allURLs.append(fileURL)
                         }
                     }
+                    func fileSizeOf(_ url: URL) -> Int64 {
+                        ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                    }
+                    let regularFiles = allURLs.filter { fileSizeOf($0) > 0 }
+                    var found = regularFiles.first { $0.lastPathComponent.contains("busybox") }
+                    if found == nil {
+                        // Запасной вариант: самый большой файл пакета — это и есть бинарь.
+                        found = regularFiles.max(by: { fileSizeOf($0) < fileSizeOf($1) })
+                    }
                     guard let source = found else {
-                        self.staticBusyboxText = "В пакете не нашёлся файл busybox"
+                        let listing = allURLs
+                            .map { $0.path.replacingOccurrences(of: tmp.path, with: "") }
+                            .prefix(40)
+                            .joined(separator: ", ")
+                        self.staticBusyboxText = "В пакете не нашёлся busybox. Внутри только: \(listing.isEmpty ? "(пусто)" : listing)"
                         return
+                    }
+                    // Если busybox в пакете симлинк — копируем настоящий файл, а не ссылку.
+                    var sourceToCopy = source
+                    if let target = try? fm.destinationOfSymbolicLink(atPath: source.path) {
+                        let resolved = target.hasPrefix("/")
+                            ? URL(fileURLWithPath: target)
+                            : source.deletingLastPathComponent().appendingPathComponent(target)
+                        if fm.fileExists(atPath: resolved.path) {
+                            sourceToCopy = resolved
+                        }
                     }
                     let binDir = rootfs.appendingPathComponent("bin", isDirectory: true)
                     try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
                     let dest = binDir.appendingPathComponent("busybox-static")
                     if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-                    try fm.copyItem(at: source, to: dest)
+                    try fm.copyItem(at: sourceToCopy, to: dest)
                     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
                     self.staticBusyboxText = "Готов: /bin/busybox-static. Запуск в терминале: run /bin/busybox-static ls /"
                     self.runProbe()

@@ -67,6 +67,14 @@ struct AlpineDownloadView: View {
                     .foregroundColor(.green)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            HStack {
+                Text("AOT-кэш переведённых образов: \(AlpineDownloadManager.formatBytes(manager.directorySize(at: manager.aotCacheDirectory)))")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("Очистить") { manager.clearAOTCache() }
+                    .font(.system(size: 12))
+            }
             Text("Проверка в терминале: run /bin/busybox-static ls / — а динамический /bin/busybox запуск пробует через его musl-интерпретатор.")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)

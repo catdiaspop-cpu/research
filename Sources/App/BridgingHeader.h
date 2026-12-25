@@ -9,7 +9,8 @@ typedef int64_t (*guest_syscall_fn_t)(int64_t num, int64_t a0, int64_t a1, int64
 
 // Запускает гостевой код: ставит обработчики SIGTRAP/SIGSEGV/SIGILL,
 // прыгает на entry с гостевым стеком sp и выполняет код до exit/краша/abort'а.
-// Возвращает: 0 — гость вышел сам (код в *exit_code), 1 — SIGSEGV, 2 — SIGILL, 3 — abort.
+// Возвращает: 0 — гость вышел сам (код в *exit_code), 1 — SIGSEGV, 2 — SIGILL,
+// 3 — abort (Stop/таймаут), 4 — SIGABRT (abort() гостя), 5 — SIGBUS/SIGFPE.
 int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
               int32_t *exit_code, uint64_t *fault_addr, uint64_t *fault_pc);
 

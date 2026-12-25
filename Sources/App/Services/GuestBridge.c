@@ -24,6 +24,9 @@ static int g_fault_kind = 0;
 static struct sigaction g_old_trap;
 static struct sigaction g_old_segv;
 static struct sigaction g_old_ill;
+static struct sigaction g_old_abrt;
+static struct sigaction g_old_bus;
+static struct sigaction g_old_fpe;
 static int g_last_errno = 0;
 
 // Прыжок в гостевой код: переключаем SP на гостевой стек, зануляем FP/LR/x18, ветвимся на entry.
@@ -47,11 +50,21 @@ static struct __darwin_arm_thread_state64 *guest_regs(void *uctx_) {
     return &uc->uc_mcontext->__ss;
 }
 
+static struct sigaction *old_for(int sig) {
+    switch (sig) {
+        case SIGTRAP: return &g_old_trap;
+        case SIGSEGV: return &g_old_segv;
+        case SIGILL: return &g_old_ill;
+        case SIGABRT: return &g_old_abrt;
+        case SIGBUS: return &g_old_bus;
+        default: return &g_old_fpe;
+    }
+}
+
 static void guest_signal(int sig, siginfo_t *info, void *uctx_) {
     if (!g_active) {
         // Сигнал не от гостя: восстанавливаем старый обработчик и переподнимаем сигнал.
-        struct sigaction *old = (sig == SIGTRAP) ? &g_old_trap
-                              : (sig == SIGSEGV) ? &g_old_segv : &g_old_ill;
+        struct sigaction *old = old_for(sig);
         if (old->sa_flags & SA_SIGINFO) {
             sigaction(sig, old, NULL);
             raise(sig);
@@ -91,8 +104,12 @@ static void guest_signal(int sig, siginfo_t *info, void *uctx_) {
         return;
     }
 
-    // SIGSEGV / SIGILL от гостя — авария, выходим из процесса с диагностикой.
-    g_fault_kind = (sig == SIGSEGV) ? 1 : 2;
+    // Прочие сигналы от гостя — авария, выходим из процесса с диагностикой.
+    // (SIGABRT сюда попадает, когда гость/ld.so вызывает abort().)
+    if (sig == SIGSEGV) g_fault_kind = 1;
+    else if (sig == SIGILL) g_fault_kind = 2;
+    else if (sig == SIGABRT) g_fault_kind = 4;
+    else g_fault_kind = 5;
     g_fault_addr = info ? (uint64_t)(uintptr_t)info->si_addr : 0;
     g_fault_pc = pc;
     siglongjmp(g_jmp, 1);
@@ -116,6 +133,9 @@ int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
     sigaction(SIGTRAP, &sa, &g_old_trap);
     sigaction(SIGSEGV, &sa, &g_old_segv);
     sigaction(SIGILL, &sa, &g_old_ill);
+    sigaction(SIGABRT, &sa, &g_old_abrt);
+    sigaction(SIGBUS, &sa, &g_old_bus);
+    sigaction(SIGFPE, &sa, &g_old_fpe);
 
     // musl ставит свой TLS и пишет TPIDR_EL0 — хостовое значение обязательно возвращаем,
     // иначе умрёт TLS самого приложения (Swift runtime).
@@ -133,6 +153,9 @@ int guest_run(uint64_t entry, uint64_t sp, guest_syscall_fn_t fn, void *ctx,
     sigaction(SIGTRAP, &g_old_trap, NULL);
     sigaction(SIGSEGV, &g_old_segv, NULL);
     sigaction(SIGILL, &g_old_ill, NULL);
+    sigaction(SIGABRT, &g_old_abrt, NULL);
+    sigaction(SIGBUS, &g_old_bus, NULL);
+    sigaction(SIGFPE, &g_old_fpe, NULL);
 
     if (exit_code) *exit_code = g_exit_code;
     if (fault_addr) *fault_addr = g_fault_addr;

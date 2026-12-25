@@ -693,15 +693,34 @@ final class GzipTarExtractor {
             guard memberEnd + 8 <= bytes.count else {
                 throw TarError.message("Оборванный gzip-член №\(memberCount + 1): нет трейлера CRC")
             }
-            let expectedCRC = Self.le32(bytes, memberEnd)
-            let expectedSize = Self.le32(bytes, memberEnd + 4)
-            guard (memberCRC ^ 0xFFFF_FFFF) == expectedCRC else {
-                throw TarError.message("Контрольная сумма архива не совпала (CRC32, член №\(memberCount + 1))")
+            func trailerValid(_ trailer: Int) -> Bool {
+                guard trailer + 8 <= bytes.count else { return false }
+                return (memberCRC ^ 0xFFFF_FFFF) == Self.le32(bytes, trailer)
             }
+            var nextOffset = memberEnd + 8
+            if !trailerValid(memberEnd) {
+                // consumedBytes мог ошибиться на несколько байт: ищем начало следующего
+                // члена и пробуем трейлер прямо перед ним.
+                var found: Int? = nil
+                var scan = memberEnd + 1
+                while scan + 2 < bytes.count && scan <= memberEnd + 65536 {
+                    if bytes[scan] == 0x1F && bytes[scan + 1] == 0x8B && bytes[scan + 2] == 8 {
+                        found = scan
+                        break
+                    }
+                    scan += 1
+                }
+                if let found = found, trailerValid(found - 8) {
+                    nextOffset = found
+                } else {
+                    throw TarError.message("Контрольная сумма архива не совпала (CRC32, член №\(memberCount + 1))")
+                }
+            }
+            let expectedSize = Self.le32(bytes, nextOffset - 4)
             if expectedSize > 0 && memberOut != Int64(expectedSize) {
                 throw TarError.message("Размер распакованного архива не совпал с ожидаемым (член №\(memberCount + 1))")
             }
-            offset = memberEnd + 8
+            offset = nextOffset
             memberCount += 1
         }
 

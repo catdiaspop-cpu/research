@@ -560,10 +560,14 @@ struct TerminalWindowView: View {
             lines.append("— SIGILL: запрещённая инструкция на pc 0x\(String(outcome.faultPC, radix: 16)) —")
         case 3:
             lines.append(outcome.abortedByTimeout ? "— остановлен по таймауту 60 c —" : "— остановлен пользователем —")
+        case 4:
+            lines.append("— SIGABRT: гость вызвал abort() — обычно ld.so так умирает, не найдя библиотеку или отказав в загрузке —")
+        case 5:
+            lines.append("— другой сигнал от гостя (SIGBUS/SIGFPE) на pc 0x\(String(outcome.faultPC, radix: 16)) —")
         default:
             lines.append("— процесс завершён (состояние \(outcome.faultKind)) —")
         }
-        if outcome.faultKind == 1 || outcome.faultKind == 2 {
+        if outcome.faultKind != 0 {
             lines.append("Последние syscall'и гостя (#номер a0 a1 a2):")
             for entry in outcome.traceTail {
                 lines.append("  \(entry)")
