@@ -30,6 +30,7 @@ targets:
       CODE_SIGN_STYLE: Automatic
       DEVELOPMENT_TEAM: ""
       SWIFT_EMIT_LOC_STRINGS: false
+      SWIFT_OBJC_BRIDGING_HEADER: Sources/App/BridgingHeader.h
     dependencies: []
     scheme:
       testTargets: []

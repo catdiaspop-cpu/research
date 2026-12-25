@@ -269,10 +269,34 @@ final class SyscallDispatcher {
 
     var signalMask: UInt64 = 0
 
+    /// Прямой запуск: гостевой код исполняется в этом процессе, гостевые указатели —
+    /// настоящие хостовые (validated по регионам ниже). Включает sink'и stdio.
+    var directMode: Bool = false
+    var stdoutSink: (([UInt8]) -> Void)? = nil
+    var stderrSink: (([UInt8]) -> Void)? = nil
+    var stdinEOF: Bool = false
+    private var umaskValue: Int32 = 0o022
+
     init(memory: GuestMemory, vfs: VirtualFS, cwd: String = "/root") {
         self.memory = memory
         self.vfs = vfs
         self.cwd = cwd
+    }
+
+    /// Регистрирует mmap-область (образ/interp/стек) как валидную для гостевых указателей.
+    func registerRegion(start: UInt64, length: Int) {
+        regions.append((start: start, length: length))
+    }
+
+    /// Снимает все гостевые mmap-регионы после завершения процесса.
+    func teardown() {
+        for region in regions {
+            if let ptr = UnsafeMutableRawPointer(bitPattern: UInt(region.start)) {
+                _ = Darwin.munmap(ptr, region.length)
+            }
+        }
+        regions.removeAll()
+        arenaPtr = nil
     }
 
     // MARK: Helpers
@@ -387,6 +411,7 @@ final class SyscallDispatcher {
         case 172: return ok(Int64(Darwin.getpid()))
         case 124: _ = Darwin.sched_yield(); return ok(0)
         case 129:
+            if Int32(s(0)) == Darwin.getpid() { return ok(0) } // гость и хост — один процесс
             let rc = Darwin.kill(Int32(s(0)), Int32(s(1)))
             return rc < 0 ? failErrno() : ok(0)
         case 93, 94: return .exit(Int32(s(0)))
@@ -407,6 +432,33 @@ final class SyscallDispatcher {
             signalMask = a(1)
             return ok(0)
         case 29: return fail(25) // ioctl: ENOTTY, команды добавим по мере надобности
+        case 17: return sysGetcwd(bufPtr: a(0), size: Int(s(1)))
+        case 72: return sysPoll(ufdsPtr: a(0), nfds: Int(s(1)), timeoutMsRaw: Int32(s(2)))
+        case 73: return sysPoll(ufdsPtr: a(0), nfds: Int(s(1)), timeoutMsRaw: 0) // ppoll: таймаут/sigmask упрощаем
+        case 78: return sysReadlinkat(dirfd: s(0), pathPtr: a(1), bufPtr: a(2), bufsiz: Int(s(3)))
+        case 96: return ok(Int64(Darwin.getpid())) // set_tid_address
+        case 98: return ok(0) // futex: однопоточному гостю ждать некого
+        case 115: return sysClockNanosleep(clockId: s(0), flags: Int32(s(1)), reqPtr: a(2), remPtr: a(3))
+        case 123: return sysSchedGetaffinity(pid: Int32(s(0)), size: Int(s(1)), maskPtr: a(2))
+        case 130, 131: return ok(0) // tkill/tgkill в однопроцессном мире — no-op
+        case 134: return ok(0) // rt_sigaction: свои обработчики гость пока не ставит
+        case 139: return fail(38) // rt_sigreturn
+        case 158: return sysGetgroups(size: Int(s(0)), listPtr: a(1))
+        case 166:
+            let oldMask = umaskValue
+            umaskValue = Int32(s(0))
+            return ok(Int64(oldMask))
+        case 169: return sysGettimeofday(bufPtr: a(0))
+        case 174: return ok(Int64(Darwin.getuid()))
+        case 175: return ok(Int64(Darwin.geteuid()))
+        case 176: return ok(Int64(Darwin.getgid()))
+        case 177: return ok(Int64(Darwin.getegid()))
+        case 178: return ok(Int64(Darwin.getpid())) // gettid == pid
+        case 220, 435: return fail(38) // clone/clone3: потоки и форки — следующий этап
+        case 221: return fail(38) // execve: вложенный запуск — следующий этап
+        case 233: return ok(0) // madvise
+        case 261: return sysPrlimit64(pid: Int32(s(0)), resource: Int32(s(1)), newPtr: a(2), oldPtr: a(3))
+        case 278: return sysGetrandom(bufPtr: a(0), buflen: Int(s(1)))
         default:
             return fail(38) // ENOSYS
         }
@@ -416,6 +468,7 @@ final class SyscallDispatcher {
 
     private func sysRead(fd: Int, addr: UInt64, count: Int) -> SyscallOutcome {
         guard let host = hostFd(forGuest: fd) else { return fail(9) }
+        if directMode && fd == 0 && stdinEOF { return ok(0) }
         guard count >= 0 && count <= 16 * 1024 * 1024 else { return fail(22) }
         guard count == 0 || hostPointer(forGuest: addr, length: count) != nil else { return fail(14) }
         if count == 0 { return ok(0) }
@@ -426,6 +479,14 @@ final class SyscallDispatcher {
 
     private func sysWrite(fd: Int, addr: UInt64, count: Int) -> SyscallOutcome {
         guard let host = hostFd(forGuest: fd) else { return fail(9) }
+        if directMode && (fd == 1 || fd == 2),
+           let sink = (fd == 1 ? stdoutSink : (stderrSink ?? stdoutSink)) {
+            guard count >= 0 && count <= 16 * 1024 * 1024 else { return fail(22) }
+            if count == 0 { return ok(0) }
+            guard let bytes = readGuestBytes(addr, count) else { return fail(14) }
+            sink(bytes)
+            return ok(Int64(count))
+        }
         guard count >= 0 && count <= 16 * 1024 * 1024 else { return fail(22) }
         guard count == 0 || hostPointer(forGuest: addr, length: count) != nil else { return fail(14) }
         if count == 0 { return ok(0) }
@@ -435,6 +496,7 @@ final class SyscallDispatcher {
     }
 
     private func sysClose(fd: Int) -> SyscallOutcome {
+        if directMode && fd <= 2 { return ok(0) } // настоящие stdio приложения не трогаем
         guard let entry = fds[fd] else { return fail(9) }
         fds.removeValue(forKey: fd)
         dirCursors.removeValue(forKey: fd)
@@ -451,8 +513,12 @@ final class SyscallDispatcher {
     private func sysOpenAt(dirfd: Int64, pathPtr: UInt64, flags: Int32, mode: UInt64) -> SyscallOutcome {
         guard let path = readGuestCString(pathPtr), !path.isEmpty else { return fail(14) }
         guard let normalized = resolveLinuxPath(dirfd: dirfd, path: path) else { return fail(2) }
-        let hostURL = vfs.url(forNormalized: normalized)
+        var hostURL = vfs.url(forNormalized: normalized)
         let darwinFlags = ArgumentTranslator.translateOpenFlags(flags)
+        // В минимальном rootfs /dev пуст — char-устройства отдаём хостовые.
+        if normalized == "/dev/null" || normalized == "/dev/zero" || normalized == "/dev/urandom" {
+            hostURL = URL(fileURLWithPath: normalized)
+        }
         let hostFd = hostURL.path.withCString { Darwin.open($0, darwinFlags, 0o644) }
         if hostFd < 0 { return failErrno() }
         let guest = allocFD(hostFd: hostFd, linuxPath: normalized, hostPath: hostURL.path)
@@ -621,6 +687,13 @@ final class SyscallDispatcher {
 
     private func sysFstat(fd: Int, bufPtr: UInt64) -> SyscallOutcome {
         guard let entry = fds[fd] else { return fail(9) }
+        if directMode && fd <= 2 {
+            let wrote = writeLinuxStat(
+                addr: bufPtr, size: 0, mode: 0o020000 | 0o666, inode: UInt64(fd + 1),
+                uid: Darwin.getuid(), gid: Darwin.getgid(),
+                atime: timePair(nil), mtime: timePair(nil), ctime: timePair(nil))
+            return wrote ? ok(0) : fail(14)
+        }
         let path = entry.hostPath ?? "/dev/fd/\(entry.hostFd)"
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return fail(9) }
         let inodeValue = (attrs[.systemNumber] as? NSNumber)?.uint64Value ?? 1
@@ -816,6 +889,124 @@ final class SyscallDispatcher {
         if rc != 0 { return failErrno() }
         if remPtr != 0 { _ = writeGuestBytes(remPtr, rem) }
         return ok(0)
+    }
+
+    // MARK: - Прочее (добавлено для настоящего запуска)
+
+    private func sysGetcwd(bufPtr: UInt64, size: Int) -> SyscallOutcome {
+        var bytes = [UInt8](cwd.utf8)
+        bytes.append(0)
+        guard size >= bytes.count else { return fail(34) } // ERANGE
+        return writeGuestBytes(bufPtr, bytes) ? ok(Int64(bytes.count)) : fail(14)
+    }
+
+    private func sysReadlinkat(dirfd: Int64, pathPtr: UInt64, bufPtr: UInt64, bufsiz: Int) -> SyscallOutcome {
+        guard let path = readGuestCString(pathPtr), !path.isEmpty else { return fail(14) }
+        guard let normalized = resolveLinuxPath(dirfd: dirfd, path: path) else { return fail(2) }
+        let hostURL = vfs.url(forNormalized: normalized)
+        guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: hostURL.path) else {
+            return FileManager.default.fileExists(atPath: hostURL.path) ? fail(22) : fail(2)
+        }
+        let targetBytes = [UInt8](target.utf8)
+        let written = min(max(bufsiz, 0), targetBytes.count)
+        guard written == 0 || writeGuestBytes(bufPtr, Array(targetBytes[0..<written])) else { return fail(14) }
+        return ok(Int64(written))
+    }
+
+    private func sysClockNanosleep(clockId: Int64, flags: Int32, reqPtr: UInt64, remPtr: UInt64) -> SyscallOutcome {
+        _ = clockId
+        _ = flags // TIMER_ABSTIME пока не поддерживаем: спим относительное время
+        return sysNanosleep(reqPtr: reqPtr, remPtr: remPtr)
+    }
+
+    private func sysSchedGetaffinity(pid: Int32, size: Int, maskPtr: UInt64) -> SyscallOutcome {
+        _ = pid
+        guard size >= 1 else { return fail(22) }
+        let count = min(size, 8)
+        let bytes = [UInt8](repeating: 0xFF, count: count)
+        return writeGuestBytes(maskPtr, bytes) ? ok(Int64(count)) : fail(14)
+    }
+
+    private func sysGetgroups(size: Int, listPtr: UInt64) -> SyscallOutcome {
+        if size == 0 { return ok(1) }
+        guard size >= 1 else { return fail(22) }
+        let gidValue = UInt32(bitPattern: Darwin.getgid())
+        var bytes: [UInt8] = []
+        for i in 0..<4 {
+            bytes.append(UInt8((gidValue >> UInt32(i * 8)) & 0xFF))
+        }
+        return writeGuestBytes(listPtr, bytes) ? ok(1) : fail(14)
+    }
+
+    private func sysGettimeofday(bufPtr: UInt64) -> SyscallOutcome {
+        let t = Date().timeIntervalSince1970
+        let sec = Int64(t)
+        let usec = Int64((t - Double(sec)) * 1_000_000)
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for i in 0..<8 {
+            bytes[i] = UInt8((UInt64(bitPattern: sec) >> UInt64(i * 8)) & 0xFF)
+            bytes[8 + i] = UInt8((UInt64(bitPattern: usec) >> UInt64(i * 8)) & 0xFF)
+        }
+        return writeGuestBytes(bufPtr, bytes) ? ok(0) : fail(14)
+    }
+
+    private func sysPrlimit64(pid: Int32, resource: Int32, newPtr: UInt64, oldPtr: UInt64) -> SyscallOutcome {
+        _ = pid
+        _ = newPtr // установку лимитов игнорируем, только отчёт
+        if oldPtr != 0 {
+            // RLIMIT_STACK (3) ≈ нашему гостевому стеку, остальные — «без лимита».
+            let cur: UInt64 = resource == 3 ? 1024 * 1024 : UInt64.max
+            var bytes = [UInt8](repeating: 0, count: 16)
+            for i in 0..<8 {
+                bytes[i] = UInt8((cur >> UInt64(i * 8)) & 0xFF)
+                bytes[8 + i] = bytes[i]
+            }
+            guard writeGuestBytes(oldPtr, bytes) else { return fail(14) }
+        }
+        return ok(0)
+    }
+
+    private func sysGetrandom(bufPtr: UInt64, buflen: Int) -> SyscallOutcome {
+        guard buflen >= 0 && buflen <= 16 * 1024 * 1024 else { return fail(22) }
+        if buflen == 0 { return ok(0) }
+        var bytes = [UInt8](repeating: 0, count: buflen)
+        bytes.withUnsafeMutableBufferPointer { Darwin.arc4random_buf($0.baseAddress, buflen) }
+        return writeGuestBytes(bufPtr, bytes) ? ok(Int64(buflen)) : fail(14)
+    }
+
+    private func sysPoll(ufdsPtr: UInt64, nfds: Int, timeoutMsRaw: Int32) -> SyscallOutcome {
+        guard nfds >= 0 && nfds <= 1024 else { return fail(22) }
+        if nfds == 0 {
+            let ms = timeoutMsRaw > 0 ? min(timeoutMsRaw, 1000) : 0
+            if ms > 0 { Darwin.usleep(UInt32(ms) * 1000) }
+            return ok(0)
+        }
+        guard let basePtr = hostPointer(forGuest: ufdsPtr, length: nfds * 8) else { return fail(14) }
+        var hostFds: [pollfd] = []
+        hostFds.reserveCapacity(nfds)
+        for i in 0..<nfds {
+            let guestFd = basePtr.loadUnaligned(fromByteOffset: i * 8, as: Int32.self)
+            let events = basePtr.loadUnaligned(fromByteOffset: i * 8 + 4, as: Int16.self)
+            var pfd = pollfd()
+            pfd.events = events
+            if guestFd >= 0, let host = hostFd(forGuest: Int(guestFd)) {
+                pfd.fd = host
+            } else {
+                pfd.fd = -1
+            }
+            hostFds.append(pfd)
+        }
+        // Гость не должен весить приложение бесконечным ожиданием: режем таймаут до 1 c за вызов.
+        let timeoutMs: Int32 = timeoutMsRaw < 0 ? 1000 : min(timeoutMsRaw, 1000)
+        let rc = hostFds.withUnsafeMutableBufferPointer { Darwin.poll($0.baseAddress, nfds_t(nfds), timeoutMs) }
+        if rc < 0 { return failErrno() }
+        var ready = 0
+        for i in 0..<nfds {
+            let revents = hostFds[i].revents
+            if revents != 0 { ready += 1 }
+            basePtr.storeBytes(of: revents, toByteOffset: i * 8 + 6, as: Int16.self)
+        }
+        return ok(Int64(ready))
     }
 
     // MARK: - Сокеты

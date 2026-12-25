@@ -49,10 +49,18 @@ struct SettingsWindowView: View {
     @AppStorage("windowSizePreset") private var windowSizePreset: String = "normal"
 
     // Ввод
-    @AppStorage("virtualCursor") private var virtualCursor: Bool = true
+    @AppStorage("cursorMode") private var cursorMode: String = "trackpad"
     @AppStorage("floatingButtons") private var floatingButtons: Bool = false
     @AppStorage("keyboardMode") private var keyboardMode: String = "Обычная"
     @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
+    @AppStorage("showLeftClick") private var showLeftClick: Bool = true
+    @AppStorage("showRightClick") private var showRightClick: Bool = true
+    @AppStorage("clickBtnSize") private var clickBtnSize: Double = 56
+    @AppStorage("clickBtnOpacity") private var clickBtnOpacity: Double = 0.85
+    @AppStorage("leftBtnX") private var leftBtnX: Double = -1
+    @AppStorage("leftBtnY") private var leftBtnY: Double = -1
+    @AppStorage("rightBtnX") private var rightBtnX: Double = -1
+    @AppStorage("rightBtnY") private var rightBtnY: Double = -1
 
     // Производительность
     @AppStorage("jitEnabled") private var jitEnabled: Bool = true
@@ -328,16 +336,56 @@ struct SettingsWindowView: View {
     private var inputSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             card {
-                toggleRow(icon: "cursorarrow", title: "Виртуальный курсор", subtitle: "Стрелка на рабочем столе, тянется пальцем", binding: $virtualCursor)
+                pickerRow(title: "Режим курсора", selection: $cursorMode, options: [
+                    ("off", "Выключен"),
+                    ("trackpad", "Трэкпад (по столу)"),
+                    ("trackpadFull", "Трэкпад (весь экран)"),
+                    ("direct", "Прямой палец"),
+                ])
                 divider
-                toggleRow(icon: "hand.tap", title: "Плавающие кнопки", subtitle: "Быстрый доступ к Terminal, Files и Alpine справа", binding: $floatingButtons)
+                sliderRow(title: "Чувствительность трэкпада", valueText: String(format: "%.2f×", cursorSensitivity),
+                          value: $cursorSensitivity, range: 0.3...3.0, step: 0.25)
                 divider
-                sliderRow(title: "Чувствительность курсора", valueText: String(format: "%.2f×", cursorSensitivity),
-                          value: $cursorSensitivity, range: 0.5...2.5, step: 0.25)
+                toggleRow(icon: "hand.tap", title: "Плавающие быстрые кнопки", subtitle: "Terminal, Files и Alpine справа", binding: $floatingButtons)
                 divider
                 pickerRow(title: "Режим экранной клавиатуры", selection: $keyboardMode, options: [
                     ("Обычная", "Обычная"), ("Игровая", "Игровая"), ("Полная", "Полная"),
                 ])
+            }
+            card {
+                Text("Кнопки ЛКМ / ПКМ поверх экрана")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.bottom, 2)
+                toggleRow(icon: "cursorarrow.click", title: "Кнопка ЛКМ", subtitle: "Клик в точке курсора; кнопка тянется пальцем в любое место", binding: $showLeftClick)
+                divider
+                toggleRow(icon: "cursorarrow.click.2", title: "Кнопка ПКМ", subtitle: "Правый клик в точке курсора (на окне — фокус)", binding: $showRightClick)
+                divider
+                sliderRow(title: "Размер кнопок", valueText: "\(Int(clickBtnSize)) pt",
+                          value: $clickBtnSize, range: 44...80, step: 4)
+                divider
+                sliderRow(title: "Прозрачность кнопок", valueText: "\(Int(clickBtnOpacity * 100))%",
+                          value: $clickBtnOpacity, range: 0.3...1.0, step: 0.05)
+                divider
+                Button("Сбросить позиции кнопок") {
+                    leftBtnX = -1
+                    leftBtnY = -1
+                    rightBtnX = -1
+                    rightBtnY = -1
+                }
+                .font(.system(size: 12, weight: .medium))
+                .buttonStyle(.bordered)
+                .padding(.vertical, 6)
+            }
+            card {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Как работает мышь", systemImage: "cursorarrow")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Трэкпад: свайп пальцем по рабочему столу двигает курсор — захватывать саму стрелку не нужно; тап по пустому столу — клик туда, где палец. «Весь экран» перехватывает касания поверх окон: дальше клики только курсором и кнопками ЛКМ/ПКМ, как в Pojav/Winlator. «Прямой палец»: курсор точно под пальцем, отпускание без движения — клик в этой точке.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
             }
             card {
                 VStack(alignment: .leading, spacing: 6) {

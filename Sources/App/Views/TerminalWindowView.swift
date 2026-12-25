@@ -10,6 +10,8 @@ struct TerminalWindowView: View {
     @State private var didBoot: Bool = false
     @State private var loadedProgram: LoadedProgram?
     @State private var dispatcher: SyscallDispatcher?
+    @State private var isRunningGuest: Bool = false
+    @State private var outputTail: String = ""
 
     private var vfs: VirtualFS { VirtualFS(root: manager.rootfsDirectory) }
 
@@ -32,7 +34,7 @@ struct TerminalWindowView: View {
                         HStack(spacing: 6) {
                             Text(prompt)
                                 .foregroundColor(.green)
-                            Text(input.isEmpty ? "█" : input + "█")
+                            Text(isRunningGuest ? "выполняется… (красная кнопка Stop — остановить)" : (input.isEmpty ? "█" : input + "█"))
                                 .foregroundColor(.white)
                         }
                     }
@@ -62,12 +64,20 @@ struct TerminalWindowView: View {
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .tint(.green)
+                    .disabled(isRunningGuest)
                     .onSubmit(runCommand)
+                if isRunningGuest {
+                    Button(action: stopGuest) {
+                        Image(systemName: "octagon.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.red)
+                    }
+                }
                 Button(action: runCommand) {
                     Image(systemName: "return")
                         .font(.system(size: 12, weight: .semibold))
                 }
-                .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(isRunningGuest || input.trimmingCharacters(in: .whitespaces).isEmpty)
                 .foregroundColor(.secondary)
             }
             .padding(.horizontal, 12)
@@ -97,6 +107,9 @@ struct TerminalWindowView: View {
         } else {
             lines.append("Alpine ещё не загружен — откройте «Alpine Linux» на рабочем столе.")
         }
+        if vfs.exists(normalizedPath: "/bin/busybox-static") {
+            lines.append("Статичный busybox на месте. Настоящий запуск: run /bin/busybox-static ls /")
+        }
         lines.append("Введите help для списка команд.")
     }
 
@@ -123,9 +136,13 @@ struct TerminalWindowView: View {
             print("""
             Команды: help, alpine, ls [путь], cd <путь>, pwd, cat <файл>,
                      file <файл>, syscalls [номер], uname, whoami, echo <текст>,
-                     load [бинарник], demo, date, clear, exit
+                     load [бинарник], demo, run <бинарник> [аргументы], date, clear, exit
             alpine — статус загрузки и проверка RootFS/ELF
-            load   — загрузить ELF в гостевую память и запатчить svc->brk
+            load   — загрузить ELF в гостевую память и запатчить svc->brk (только осмотр)
+            run    — НАСТОЯЩИЙ ЗАПУСК: код выполняется, syscall'и ловит мост.
+                     Пример: run /bin/busybox-static ls /
+                     Статичный busybox качается кнопкой в окне Alpine Linux.
+                     Ограничения v1: stdin — EOF, execve/clone пока нет, таймаут 60 c, Stop
             demo   — прогнать openat/read/fstat/getdents через транслятор
             ls/cd/cat/file работают по настоящей файловой системе внутри RootFS
             """)
@@ -157,6 +174,8 @@ struct TerminalWindowView: View {
             let formatter = DateFormatter()
             formatter.dateFormat = "EEE MMM d HH:mm:ss zzz yyyy"
             lines.append(formatter.string(from: Date()))
+        case "run", "exec":
+            runGuestCommand(command)
         case "load":
             _ = ensureLoaded(pathArg: arg)
         case "demo":
@@ -313,7 +332,7 @@ struct TerminalWindowView: View {
                 } else {
                     lines.append("\(cmd): найден \(candidate)")
                 }
-                lines.append("Запуск Linux-бинарников — следующий этап ядра (ELF-загрузчик + патчинг svc).")
+                lines.append("Настоящий запуск — командой: run \(candidate)")
                 return
             }
         }
@@ -450,6 +469,107 @@ struct TerminalWindowView: View {
         }
         _ = outcomeValue(disp.handle(number: 57, args: [UInt64(dirFdRaw)]))
         lines.append("— demo завершён: вызовы выполнял транслятор поверх Darwin —")
+    }
+
+    // MARK: - Настоящий запуск (run)
+
+    private func stopGuest() {
+        guest_request_abort()
+        lines.append("— запрошена остановка процесса —")
+    }
+
+    private func runGuestCommand(_ command: String) {
+        guard !isRunningGuest else {
+            lines.append("run: процесс уже выполняется. Остановите его красной кнопкой Stop.")
+            return
+        }
+        let tokens = command.split(separator: " ").map(String.init)
+        let rawPath: String
+        let args: [String]
+        if tokens.count >= 2 {
+            rawPath = tokens[1]
+            args = Array(tokens.dropFirst(2))
+        } else {
+            rawPath = RootFSProbe.inspect(rootfs: manager.rootfsDirectory).busyboxLinuxPath ?? "/bin/busybox"
+            args = []
+        }
+        guard let normalized = vfs.normalize(rawPath, cwd: cwd) else {
+            lines.append("run: путь выходит за пределы RootFS")
+            return
+        }
+        let url = vfs.url(forNormalized: normalized)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let binNames = vfs.list(normalizedPath: "/bin").map { $0.name }
+            lines.append("run: \(normalized) не найден (статус Alpine: \(manager.statusText))")
+            lines.append("В /bin сейчас: \(binNames.isEmpty ? "(пусто)" : binNames.prefix(20).joined(separator: ", "))")
+            lines.append("Подсказка: статичный busybox — кнопка в окне Alpine Linux; запуск: run /bin/busybox-static ls /")
+            return
+        }
+        if let elf = ELFParser.parseFile(at: url) {
+            lines.append("— run \(normalized) \(args.joined(separator: " ")) —")
+            lines.append("  \(elf.summary)\(elf.interpreter.map { " • интерпретатор: \($0)" } ?? " • статический")")
+        } else {
+            lines.append("— run \(normalized) — (не ELF: запуск вряд ли получится, но пробуем)")
+        }
+        isRunningGuest = true
+        outputTail = ""
+        let rootfs = manager.rootfsDirectory
+        let guestCwd = cwd
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = GuestProcessRunner.run(rootfs: rootfs, guestPath: normalized, args: args, cwd: guestCwd) { chunk in
+                DispatchQueue.main.async { appendOutput(chunk) }
+            }
+            DispatchQueue.main.async { finishGuestRun(outcome) }
+        }
+    }
+
+    private func appendOutput(_ chunk: String) {
+        let text = outputTail + chunk
+        let parts = text.components(separatedBy: "\n")
+        outputTail = parts.last ?? ""
+        for line in parts.dropLast() {
+            lines.append(line)
+        }
+        if lines.count > 4000 {
+            lines.removeFirst(lines.count - 4000)
+        }
+    }
+
+    private func flushOutputTail() {
+        if !outputTail.isEmpty {
+            lines.append(outputTail)
+            outputTail = ""
+        }
+    }
+
+    private func finishGuestRun(_ outcome: GuestRunOutcome) {
+        flushOutputTail()
+        isRunningGuest = false
+        if let errorText = outcome.errorText {
+            lines.append("run: \(errorText)")
+        }
+        for note in outcome.notes {
+            lines.append("  \(note)")
+        }
+        switch outcome.faultKind {
+        case 0:
+            lines.append("— процесс завершился, код \(outcome.exitCode ?? -1) —")
+        case 1:
+            lines.append("— SIGSEGV: обращение по адресу 0x\(String(outcome.faultAddress, radix: 16)) (pc 0x\(String(outcome.faultPC, radix: 16))) —")
+        case 2:
+            lines.append("— SIGILL: запрещённая инструкция на pc 0x\(String(outcome.faultPC, radix: 16)) —")
+        case 3:
+            lines.append(outcome.abortedByTimeout ? "— остановлен по таймауту 60 c —" : "— остановлен пользователем —")
+        default:
+            lines.append("— процесс завершён (состояние \(outcome.faultKind)) —")
+        }
+        if outcome.faultKind == 1 || outcome.faultKind == 2 {
+            lines.append("Последние syscall'и гостя (#номер a0 a1 a2):")
+            for entry in outcome.traceTail {
+                lines.append("  \(entry)")
+            }
+            lines.append("Если падение повторится — пришлите этот трейс: по нему видно, на чём именно споткнулась программа.")
+        }
     }
 
 }

@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// Рабочий стол: обои, иконки, окна, Dock, виртуальный курсор.
+/// Курсор управляется свайпом пальца по экрану (трэкпад) — захватывать саму стрелку
+/// не нужно. Режимы и плавающие кнопки ЛКМ/ПКМ настраиваются в Settings → «Ввод и оверлей».
 struct ContentView: View {
     @EnvironmentObject var windowManager: WindowManager
     @EnvironmentObject var downloadManager: AlpineDownloadManager
@@ -7,10 +10,30 @@ struct ContentView: View {
     @AppStorage("wallpaper") private var wallpaper: String = "depth"
     @AppStorage("showDock") private var showDock: Bool = true
     @AppStorage("openTerminalOnLaunch") private var openTerminalOnLaunch: Bool = false
-    @AppStorage("virtualCursor") private var virtualCursor: Bool = true
     @AppStorage("floatingButtons") private var floatingButtons: Bool = false
 
+    /// off | trackpad | trackpadFull | direct
+    @AppStorage("cursorMode") private var cursorMode: String = "trackpad"
+    @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
+    @AppStorage("showLeftClick") private var showLeftClick: Bool = true
+    @AppStorage("showRightClick") private var showRightClick: Bool = true
+    @AppStorage("clickBtnSize") private var clickBtnSize: Double = 56
+    @AppStorage("clickBtnOpacity") private var clickBtnOpacity: Double = 0.85
+    @AppStorage("leftBtnX") private var leftBtnX: Double = -1
+    @AppStorage("leftBtnY") private var leftBtnY: Double = -1
+    @AppStorage("rightBtnX") private var rightBtnX: Double = -1
+    @AppStorage("rightBtnY") private var rightBtnY: Double = -1
+
     @State private var didInitialOpen: Bool = false
+    @State private var viewportSize: CGSize = .zero
+    @State private var cursorPos: CGPoint? = nil
+    @State private var lastTrackpadTranslation: CGSize = .zero
+    @State private var clickFrames: [String: CGRect] = [:]
+    @State private var rippleID: Int = 0
+    @State private var ripplePoint: CGPoint = .zero
+    @State private var rippleSecondary: Bool = false
+    @State private var leftDragOffset: CGSize = .zero
+    @State private var rightDragOffset: CGSize = .zero
 
     var body: some View {
         GeometryReader { proxy in
@@ -19,16 +42,30 @@ struct ContentView: View {
                 wallpaperView
                     .frame(width: size.width, height: size.height)
 
-                desktopIconsLayer(size: size)
+                desktopArea(size: size)
 
                 windowsLayer(size: size)
+
+                if cursorMode == "trackpadFull" {
+                    fullTrackpadLayer(size: size)
+                }
 
                 if floatingButtons {
                     floatingButtonsLayer(size: size)
                 }
 
-                if virtualCursor {
-                    VirtualCursorView(containerSize: size)
+                clickButtonsLayer(size: size)
+
+                if rippleID > 0 {
+                    ClickRippleView(secondary: rippleSecondary)
+                        .id(rippleID)
+                        .offset(x: ripplePoint.x - 14, y: ripplePoint.y - 14)
+                        .zIndex(1550)
+                        .allowsHitTesting(false)
+                }
+
+                if cursorMode != "off" {
+                    cursorView(size: size)
                 }
 
                 VStack(spacing: 0) {
@@ -46,8 +83,13 @@ struct ContentView: View {
                 .frame(width: size.width, height: size.height)
                 .zIndex(100)
             }
+            .coordinateSpace(name: "desktop")
+            .onPreferenceChange(ClickFramePreferenceKey.self) { frames in
+                clickFrames = frames
+            }
             .ignoresSafeArea()
             .onAppear {
+                viewportSize = size
                 windowManager.setViewport(size)
                 if !didInitialOpen {
                     didInitialOpen = true
@@ -59,6 +101,7 @@ struct ContentView: View {
                 downloadManager.updateSizes()
             }
             .onChange(of: size) { _, newSize in
+                viewportSize = newSize
                 windowManager.setViewport(newSize)
             }
         }
@@ -92,6 +135,25 @@ struct ContentView: View {
         }
     }
 
+    /// Рабочий стол: под иконками — невидимый сенсорный слой. Свайп по пустому столу
+    /// двигает курсор, тап по столу — клик туда, где палец. Иконки остаются поверх.
+    private func desktopArea(size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if cursorMode == "trackpad" || cursorMode == "direct" {
+                Color.clear
+                    .frame(width: size.width, height: size.height)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(surfaceDragGesture(size: size))
+                    .onTapGesture { location in
+                        handleSurfaceTap(at: location, size: size)
+                    }
+            }
+            desktopIconsLayer(size: size)
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .zIndex(1)
+    }
+
     private func desktopIconsLayer(size: CGSize) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopIcon(type: .alpine, subtitle: downloadManager.statusText)
@@ -103,7 +165,6 @@ struct ContentView: View {
         .padding(.leading, 8)
         .padding(.top, DesktopLayout.menuBarHeight + 10)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .zIndex(1)
     }
 
     private func windowsLayer(size: CGSize) -> some View {
@@ -111,11 +172,33 @@ struct ContentView: View {
             ForEach(windowManager.windows) { window in
                 if !window.isMinimized {
                     WindowContainerView(window: window, viewport: size)
+                        .zIndex(window.zIndex)
                 }
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .zIndex(10)
+    }
+
+    /// Полноэкранный трэкпад поверх окон (как в Pojav): касания не доходят до окон,
+    /// клики — только через курсор и кнопки ЛКМ/ПКМ.
+    private func fullTrackpadLayer(size: CGSize) -> some View {
+        Color.clear
+            .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .named("desktop"))
+                    .onChanged { value in
+                        moveCursorRelatively(by: value.translation, size: size)
+                    }
+                    .onEnded { _ in
+                        lastTrackpadTranslation = .zero
+                    }
+            )
+            .onTapGesture {
+                performClick(at: cursorPos ?? defaultCursorPos(in: size), secondary: false)
+            }
+            .zIndex(400)
     }
 
     private func floatingButtonsLayer(size: CGSize) -> some View {
@@ -144,72 +227,227 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
     }
-}
 
-/// Виртуальный курсор. Состояние драга живёт в этом подвью — обновление
-/// кадра не пересобирает весь ContentView, поэтому курсор едет плавно.
-struct VirtualCursorView: View {
-    let containerSize: CGSize
+    // MARK: - Курсор: движение от свайпа, без захвата стрелки
 
-    @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
-    @State private var origin: CGPoint? = nil
-    @State private var dragTranslation: CGSize = .zero
-    @State private var isDragging: Bool = false
-
-    private var sensitivity: CGFloat {
-        CGFloat(min(max(cursorSensitivity, 0.3), 3.0))
+    private func surfaceDragGesture(size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named("desktop"))
+            .onChanged { value in
+                if cursorMode == "direct" {
+                    cursorPos = clampedCursor(value.location, in: size)
+                } else {
+                    moveCursorRelatively(by: value.translation, size: size)
+                }
+            }
+            .onEnded { value in
+                lastTrackpadTranslation = .zero
+                if cursorMode == "direct" {
+                    cursorPos = clampedCursor(value.location, in: size)
+                    let moved = hypot(value.translation.width, value.translation.height)
+                    if moved < 14 {
+                        performClick(at: cursorPos ?? value.location, secondary: false)
+                    }
+                }
+            }
     }
 
-    private func defaultOrigin(in size: CGSize) -> CGPoint {
-        CGPoint(x: size.width * 0.68, y: size.height * 0.42)
-    }
-
-    private func clamped(_ point: CGPoint) -> CGPoint {
-        CGPoint(
-            x: min(max(point.x, 8), max(16, containerSize.width - 40)),
-            y: min(max(point.y, DesktopLayout.menuBarHeight + 6),
-                   max(DesktopLayout.menuBarHeight + 12, containerSize.height - DesktopLayout.taskBarHeight - 36))
+    private func moveCursorRelatively(by translation: CGSize, size: CGSize) {
+        let sensitivity = CGFloat(min(max(cursorSensitivity, 0.3), 3.0))
+        let base = cursorPos ?? defaultCursorPos(in: size)
+        let delta = CGSize(width: translation.width - lastTrackpadTranslation.width,
+                           height: translation.height - lastTrackpadTranslation.height)
+        lastTrackpadTranslation = translation
+        cursorPos = clampedCursor(
+            CGPoint(x: base.x + delta.width * sensitivity,
+                    y: base.y + delta.height * sensitivity),
+            in: size
         )
     }
 
-    private var currentPosition: CGPoint {
-        let base = origin ?? defaultOrigin(in: containerSize)
-        return clamped(CGPoint(
-            x: base.x + dragTranslation.width * sensitivity,
-            y: base.y + dragTranslation.height * sensitivity
-        ))
+    private func handleSurfaceTap(at location: CGPoint, size: CGSize) {
+        let point = clampedCursor(location, in: size)
+        cursorPos = point
+        performClick(at: point, secondary: false)
     }
 
-    var body: some View {
-        let position = currentPosition
-        Image(systemName: "cursorarrow")
-            .font(.system(size: 26))
+    private func defaultCursorPos(in size: CGSize) -> CGPoint {
+        CGPoint(x: size.width * 0.68, y: size.height * 0.42)
+    }
+
+    private func clampedCursor(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, 4), max(12, size.width - 28)),
+            y: min(max(point.y, DesktopLayout.menuBarHeight + 2),
+                   max(DesktopLayout.menuBarHeight + 10, size.height - DesktopLayout.taskBarHeight - 30))
+        )
+    }
+
+    private func cursorView(size: CGSize) -> some View {
+        let pos = cursorPos ?? defaultCursorPos(in: size)
+        return Image(systemName: "cursorarrow")
+            .font(.system(size: 24))
             .foregroundColor(.white)
-            .shadow(color: .black.opacity(0.55), radius: 3, x: 1, y: 2)
-            .frame(width: 36, height: 36)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        if !isDragging {
-                            origin = origin ?? defaultOrigin(in: containerSize)
-                            isDragging = true
-                        }
-                        dragTranslation = value.translation
-                    }
-                    .onEnded { _ in
-                        if let origin = origin {
-                            self.origin = clamped(CGPoint(
-                                x: origin.x + dragTranslation.width * sensitivity,
-                                y: origin.y + dragTranslation.height * sensitivity
-                            ))
-                        }
-                        dragTranslation = .zero
-                        isDragging = false
-                    }
-            )
-            .offset(x: position.x, y: position.y)
+            .shadow(color: .black.opacity(0.6), radius: 3, x: 1, y: 2)
+            .frame(width: 30, height: 30, alignment: .topLeading)
+            .offset(x: pos.x - 3, y: pos.y - 3)
+            .allowsHitTesting(false)
             .zIndex(1600)
+    }
+
+    // MARK: - Клики курсором (hit-test по зарегистрированным кадрам)
+
+    private func performClick(at point: CGPoint, secondary: Bool) {
+        rippleID += 1
+        ripplePoint = point
+        rippleSecondary = secondary
+
+        // Сначала зарегистрированные элементы: кнопки окон, Dock, иконки стола.
+        // При вложенности берём самый маленький кадр.
+        let hits = clickFrames
+            .filter { $0.value.contains(point) }
+            .sorted { $0.value.width * $0.value.height < $1.value.width * $1.value.height }
+        if let first = hits.first {
+            activateClick(id: first.key, secondary: secondary)
+            return
+        }
+
+        // Иначе — фокус окна под курсором (верхнее по zIndex).
+        let size = viewportSize
+        guard size.width > 0 else { return }
+        for window in windowManager.windows.filter({ !$0.isMinimized }).sorted(by: { $0.zIndex > $1.zIndex }) {
+            if windowScreenRect(window, size: size).contains(point) {
+                windowManager.focusWindow(id: window.id)
+                return
+            }
+        }
+    }
+
+    private func windowScreenRect(_ window: WindowModel, size: CGSize) -> CGRect {
+        if window.isMaximized {
+            return CGRect(x: 0, y: DesktopLayout.menuBarHeight, width: size.width,
+                          height: DesktopLayout.usableHeight(screenHeight: size.height))
+        }
+        return CGRect(origin: window.position, size: window.size)
+    }
+
+    private func activateClick(id: String, secondary: Bool) {
+        let parts = id.split(separator: ":").map(String.init)
+        guard parts.count >= 2 else { return }
+        switch parts[0] {
+        case "dock", "desk":
+            if let type = WindowType(rawValue: parts[1]) {
+                windowManager.openWindow(type: type)
+            }
+        case "win" where parts.count >= 3:
+            guard let uuid = UUID(uuidString: parts[1]) else { return }
+            if secondary {
+                windowManager.focusWindow(id: uuid)
+                return
+            }
+            switch parts[2] {
+            case "close":
+                windowManager.closeWindow(id: uuid)
+            case "max":
+                windowManager.toggleMaximize(id: uuid)
+            case "min":
+                windowManager.minimizeWindow(id: uuid)
+            default:
+                break
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Плавающие кнопки ЛКМ / ПКМ (настраиваемые, перетаскиваемые)
+
+    private func clickButtonsLayer(size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if cursorMode != "off" && showLeftClick {
+                clickButton(title: "ЛКМ", secondary: false, size: size)
+            }
+            if cursorMode != "off" && showRightClick {
+                clickButton(title: "ПКМ", secondary: true, size: size)
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .zIndex(1500)
+    }
+
+    private func clickButton(title: String, secondary: Bool, size: CGSize) -> some View {
+        let btnSize = CGFloat(min(max(clickBtnSize, 40), 84))
+        let btnHeight = btnSize * 0.72
+        let storedX = CGFloat(secondary ? rightBtnX : leftBtnX)
+        let storedY = CGFloat(secondary ? rightBtnY : leftBtnY)
+        let dragOffset = secondary ? rightDragOffset : leftDragOffset
+        let baseX = storedX >= 0 ? storedX : size.width - btnSize - 18
+        let baseY = storedY >= 0 ? storedY : size.height - btnHeight - (secondary ? 66 : 122)
+        let posX = min(max(baseX + dragOffset.width, 0), max(0, size.width - btnSize))
+        let posY = min(max(baseY + dragOffset.height, DesktopLayout.menuBarHeight),
+                       max(DesktopLayout.menuBarHeight, size.height - btnHeight))
+
+        return Button(action: {
+            performClick(at: cursorPos ?? defaultCursorPos(in: size), secondary: secondary)
+        }) {
+            Text(title)
+                .font(.system(size: btnSize * 0.32, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: btnSize, height: btnHeight)
+                .background(Color.black.opacity(0.18 + 0.45 * clickBtnOpacity))
+                .overlay(
+                    RoundedRectangle(cornerRadius: btnHeight * 0.5)
+                        .stroke(Color.white.opacity(0.15 + 0.35 * clickBtnOpacity), lineWidth: 1.5)
+                )
+                .cornerRadius(btnHeight * 0.5)
+                .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 3)
+        }
+        .buttonStyle(.plain)
+        .offset(x: posX, y: posY)
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    if secondary {
+                        rightDragOffset = value.translation
+                    } else {
+                        leftDragOffset = value.translation
+                    }
+                }
+                .onEnded { value in
+                    let newX = min(max(baseX + value.translation.width, 0), max(0, size.width - btnSize))
+                    let newY = min(max(baseY + value.translation.height, DesktopLayout.menuBarHeight),
+                                   max(DesktopLayout.menuBarHeight, size.height - btnHeight))
+                    if secondary {
+                        rightBtnX = Double(newX)
+                        rightBtnY = Double(newY)
+                        rightDragOffset = .zero
+                    } else {
+                        leftBtnX = Double(newX)
+                        leftBtnY = Double(newY)
+                        leftDragOffset = .zero
+                    }
+                }
+        )
+    }
+}
+
+/// Волна в точке курсорного клика (зелёная — ЛКМ, оранжевая — ПКМ).
+private struct ClickRippleView: View {
+    let secondary: Bool
+    @State private var scale: CGFloat = 0.35
+    @State private var opacity: Double = 0.95
+
+    var body: some View {
+        Circle()
+            .stroke(secondary ? Color.orange : Color.green, lineWidth: 2.5)
+            .frame(width: 28, height: 28)
+            .scaleEffect(scale)
+            .opacity(opacity)
+            .onAppear {
+                withAnimation(.easeOut(duration: 0.38)) {
+                    scale = 1.7
+                    opacity = 0
+                }
+            }
     }
 }
 
@@ -233,6 +471,7 @@ struct DesktopIcon: View {
                         .font(.system(size: tileSize * 0.43, weight: .semibold))
                         .foregroundColor(.white)
                 }
+                .clickFrame(id: "desk:\(type.rawValue)")
                 Text(type.title)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.white)

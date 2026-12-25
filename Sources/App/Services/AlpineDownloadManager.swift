@@ -26,6 +26,8 @@ class AlpineDownloadManager: NSObject, ObservableObject {
     @Published var extractionEntries: Int = 0
     @Published var extractionBytes: Int64 = 0
     @Published var probeResult: RootFSProbeResult? = nil
+    @Published var staticBusyboxDownloading: Bool = false
+    @Published var staticBusyboxText: String? = nil
     @Published var selectedVersion: String
 
     let availableVersions = ["3.20.3", "3.20.2", "3.19.1"]
@@ -281,6 +283,69 @@ class AlpineDownloadManager: NSObject, ObservableObject {
         rootfsSizeBytes = 0
         lastError = nil
         state = .idle
+    }
+
+    /// Статичный aarch64 busybox из пакета Alpine busybox-static (1.36.1-r31, ~640 КБ):
+    /// запускается без интерпретатора, первой же проверкой настоящего запуска run.
+    var staticBusyboxURLString: String {
+        "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/busybox-static-1.36.1-r31.apk"
+    }
+
+    var staticBusyboxInstalled: Bool {
+        FileManager.default.fileExists(atPath: rootfsDirectory.appendingPathComponent("bin/busybox-static").path)
+    }
+
+    func downloadStaticBusybox() {
+        guard !staticBusyboxDownloading else { return }
+        staticBusyboxDownloading = true
+        staticBusyboxText = "Скачивание busybox-static…"
+        guard let url = URL(string: staticBusyboxURLString) else {
+            staticBusyboxDownloading = false
+            staticBusyboxText = "Битый URL пакета"
+            return
+        }
+        let rootfs = rootfsDirectory
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.staticBusyboxDownloading = false
+                guard let data = data, error == nil else {
+                    self.staticBusyboxText = "Ошибка сети: \(error?.localizedDescription ?? "нет данных")"
+                    return
+                }
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("busybox-apk-\(UUID().uuidString)", isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                    _ = try GzipTarExtractor().extract(data: data, to: tmp) { _, _, _ in }
+                    let fm = FileManager.default
+                    var found: URL? = nil
+                    if let enumerator = fm.enumerator(at: tmp, includingPropertiesForKeys: nil) {
+                        for case let fileURL as URL in enumerator {
+                            if fileURL.lastPathComponent.contains("busybox") {
+                                found = fileURL
+                                break
+                            }
+                        }
+                    }
+                    guard let source = found else {
+                        self.staticBusyboxText = "В пакете не нашёлся файл busybox"
+                        return
+                    }
+                    let binDir = rootfs.appendingPathComponent("bin", isDirectory: true)
+                    try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+                    let dest = binDir.appendingPathComponent("busybox-static")
+                    if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+                    try fm.copyItem(at: source, to: dest)
+                    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+                    self.staticBusyboxText = "Готов: /bin/busybox-static. Запуск в терминале: run /bin/busybox-static ls /"
+                    self.runProbe()
+                    self.updateSizes()
+                } catch {
+                    self.staticBusyboxText = "Ошибка установки: \(error.localizedDescription)"
+                }
+            }
+        }.resume()
     }
 
     func runProbe() {

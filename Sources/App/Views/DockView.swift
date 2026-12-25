@@ -49,6 +49,7 @@ private struct DockIcon: View {
                     RoundedRectangle(cornerRadius: iconSize * 0.25)
                         .fill(type.tint.gradient)
                         .frame(width: iconSize, height: iconSize)
+                        .clickFrame(id: "dock:\(type.rawValue)")
                         .shadow(color: type.tint.opacity(0.4), radius: 8, x: 0, y: 4)
                     Image(systemName: type.icon)
                         .font(.system(size: iconSize * 0.46, weight: .semibold))

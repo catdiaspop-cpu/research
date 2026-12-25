@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Одно окно рабочего стола: заголовок слева (иконка + название),
-/// кнопки Windows-стиля справа (свернуть / развернуть / закрыть — без светофоров).
-/// Перетаскивание и ресайз — через локальные @State оффсеты: менеджер окон
-/// обновляется один раз в конце жеста, поэтому окно не «дрожит» при драге.
+/// Одно окно рабочего стола: заголовок (иконка + название слева, кнопки Windows-стиля
+/// справа — иконки видны всегда, ховер-текста нет), перетаскивание за заголовок,
+/// ресайз за любую кромку и угол. Жесты пишут только в локальное состояние,
+/// менеджер обновляется один раз в onEnded — окно не дрожит, шапка не пропадает.
 struct WindowContainerView: View {
     let window: WindowModel
     let viewport: CGSize
@@ -15,69 +15,102 @@ struct WindowContainerView: View {
     @State private var dragOffset: CGSize = .zero
     @State private var dragStart: CGPoint = .zero
     @State private var isDragging: Bool = false
-    @State private var resizeDelta: CGSize = .zero
-    @State private var resizeStart: CGSize = .zero
+
+    @State private var resizeEdge: ResizeEdge = []
+    @State private var resizeStartPos: CGPoint = .zero
+    @State private var resizeStartSize: CGSize = .zero
+    @State private var resizeTranslation: CGSize = .zero
     @State private var isResizing: Bool = false
+
+    private struct ResizeEdge: OptionSet {
+        let rawValue: Int
+        static let left = ResizeEdge(rawValue: 1 << 0)
+        static let right = ResizeEdge(rawValue: 1 << 1)
+        static let top = ResizeEdge(rawValue: 1 << 2)
+        static let bottom = ResizeEdge(rawValue: 1 << 3)
+    }
 
     private var isFocused: Bool {
         windowManager.focusedWindowID == window.id
     }
 
     private var solidPanels: Bool { !useTransparency || batterySaver }
+    private var busy: Bool { isDragging || isResizing }
 
     private var usableHeight: CGFloat {
         DesktopLayout.usableHeight(screenHeight: viewport.height)
     }
 
-    /// Текущий размер с учётом локального (незакоммиченного) ресайза.
-    private var currentSize: CGSize {
-        let width = window.size.width + (isResizing ? resizeDelta.width : 0)
-        let height = window.size.height + (isResizing ? resizeDelta.height : 0)
-        return CGSize(
-            width: min(max(width, 280), max(280, viewport.width)),
-            height: min(max(height, 200), usableHeight)
-        )
+    /// Отображаемый кадр: модель, но во время жеста — с локальным сдвигом/размером.
+    private var displayFrame: (pos: CGPoint, size: CGSize) {
+        if window.isMaximized {
+            return (CGPoint(x: 0, y: DesktopLayout.menuBarHeight),
+                    CGSize(width: viewport.width, height: usableHeight))
+        }
+        var pos = window.position
+        var size = window.size
+        if isDragging {
+            pos.x += dragOffset.width
+            pos.y += dragOffset.height
+        } else if isResizing {
+            let frame = resizedFrame(edge: resizeEdge, translation: resizeTranslation)
+            pos = frame.pos
+            size = frame.size
+        }
+        return (pos, size)
     }
 
-    private var renderWidth: CGFloat {
-        window.isMaximized ? viewport.width : currentSize.width
-    }
-
-    private var renderHeight: CGFloat {
-        window.isMaximized ? usableHeight : currentSize.height
-    }
-
-    private var baseX: CGFloat {
-        window.isMaximized ? 0 : window.position.x
-    }
-
-    private var baseY: CGFloat {
-        window.isMaximized ? DesktopLayout.menuBarHeight : window.position.y
-    }
-
-    private var cornerRadius: CGFloat {
-        window.isMaximized ? 0 : 10
+    private func resizedFrame(edge: ResizeEdge, translation: CGSize) -> (pos: CGPoint, size: CGSize) {
+        var pos = resizeStartPos
+        var size = resizeStartSize
+        if edge.contains(.right) { size.width += translation.width }
+        if edge.contains(.left) {
+            pos.x += translation.width
+            size.width -= translation.width
+        }
+        if edge.contains(.bottom) { size.height += translation.height }
+        if edge.contains(.top) {
+            pos.y += translation.height
+            size.height -= translation.height
+        }
+        if size.width < 280 {
+            let fix = 280 - size.width
+            size.width = 280
+            if edge.contains(.left) { pos.x -= fix }
+        }
+        if size.height < 200 {
+            let fix = 200 - size.height
+            size.height = 200
+            if edge.contains(.top) { pos.y -= fix }
+        }
+        size.width = min(size.width, viewport.width)
+        size.height = min(size.height, usableHeight)
+        pos.x = min(max(pos.x, 0), max(0, viewport.width - size.width))
+        pos.y = min(max(pos.y, DesktopLayout.menuBarHeight),
+                    max(DesktopLayout.menuBarHeight, DesktopLayout.menuBarHeight + usableHeight - size.height))
+        return (pos, size)
     }
 
     var body: some View {
+        let frame = displayFrame
         VStack(spacing: 0) {
             titleBar
-            Divider().background(Color.white.opacity(0.14))
+            Divider().background(Color.white.opacity(0.16))
             content
         }
-        .frame(width: renderWidth, height: renderHeight)
+        .frame(width: frame.size.width, height: frame.size.height)
         .background(panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .clipShape(RoundedRectangle(cornerRadius: window.isMaximized ? 0 : 10))
         .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .stroke(isFocused ? Color.white.opacity(0.32) : Color.white.opacity(0.14), lineWidth: 1)
+            RoundedRectangle(cornerRadius: window.isMaximized ? 0 : 10)
+                .stroke(isFocused ? Color.white.opacity(0.35) : Color.white.opacity(0.15), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(window.isMaximized || isDragging || isResizing ? 0 : (isFocused ? 0.42 : 0.25)),
+        .shadow(color: .black.opacity(window.isMaximized || busy ? 0 : (isFocused ? 0.42 : 0.22)),
                 radius: isFocused ? 22 : 10, x: 0, y: 8)
-        .offset(x: baseX + dragOffset.width, y: baseY + dragOffset.height)
-        .overlay(alignment: .bottomTrailing) {
+        .offset(x: frame.pos.x, y: frame.pos.y)
+        .overlay(alignment: .topLeading) {
             if !window.isMaximized {
-                resizeHandle
+                resizeHandles(width: frame.size.width, height: frame.size.height)
             }
         }
         .simultaneousGesture(
@@ -87,52 +120,53 @@ struct WindowContainerView: View {
 
     @ViewBuilder
     private var panelBackground: some View {
-        // Во время драга — сплошная подложка: пересчёт материал-блюра каждый кадр даёт дрожание.
-        if solidPanels || isDragging || isResizing {
+        // Во время драга/ресайза — сплошная подложка: пересчёт материал-блюра каждый кадр даёт дрожание.
+        if solidPanels || busy {
             Color(red: 0.115, green: 0.115, blue: 0.135)
         } else {
             Rectangle().fill(.ultraThinMaterial)
         }
     }
 
-    // MARK: - Заголовок: название слева, кнопки Windows справа
+    // MARK: - Заголовок: название слева, кнопки Windows справа (без светофоров)
 
     private var titleBar: some View {
         HStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: window.type.icon)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(isFocused ? .primary : .secondary)
+                    .foregroundColor(isFocused ? .white : .white.opacity(0.75))
                 Text(window.type.title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(isFocused ? .primary : .secondary)
+                    .foregroundColor(isFocused ? .white : .white.opacity(0.8))
                     .lineLimit(1)
             }
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 38)
             .contentShape(Rectangle())
             .gesture(windowDragGesture)
             .onTapGesture(count: 2) { windowManager.toggleMaximize(id: window.id) }
 
-            HStack(spacing: 0) {
-                WindowsTitleButton(symbol: "minus", size: 11, isClose: false) {
-                    windowManager.minimizeWindow(id: window.id)
-                }
-                WindowsTitleButton(symbol: window.isMaximized ? "rectangle.on.rectangle" : "square",
-                                   size: 11, isClose: false) {
-                    windowManager.toggleMaximize(id: window.id)
-                }
-                WindowsTitleButton(symbol: "xmark", size: 12, isClose: true) {
-                    windowManager.closeWindow(id: window.id)
-                }
+            WindowsTitleButton(symbol: "minus", size: 11, isClose: false,
+                               clickID: "win:\(window.id.uuidString):min") {
+                windowManager.minimizeWindow(id: window.id)
+            }
+            WindowsTitleButton(symbol: window.isMaximized ? "rectangle.on.rectangle" : "square",
+                               size: 11, isClose: false,
+                               clickID: "win:\(window.id.uuidString):max") {
+                windowManager.toggleMaximize(id: window.id)
+            }
+            WindowsTitleButton(symbol: "xmark", size: 12, isClose: true,
+                               clickID: "win:\(window.id.uuidString):close") {
+                windowManager.closeWindow(id: window.id)
             }
         }
-        .background(isFocused ? Color.white.opacity(0.07) : Color.white.opacity(0.03))
+        .frame(height: 40)
+        .background(isFocused ? Color.white.opacity(0.09) : Color.white.opacity(0.05))
     }
 
     private var windowDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2)
+        DragGesture(minimumDistance: 3)
             .onChanged { value in
                 guard !window.isMaximized else { return }
                 if !isDragging {
@@ -156,35 +190,78 @@ struct WindowContainerView: View {
             }
     }
 
-    private var resizeHandle: some View {
-        Image(systemName: "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 9, weight: .bold))
-            .foregroundColor(.white.opacity(0.45))
-            .frame(width: 26, height: 26)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        if !isResizing {
-                            resizeStart = window.size
-                            isResizing = true
-                            if windowManager.focusedWindowID != window.id {
-                                windowManager.focusWindow(id: window.id)
-                            }
-                        }
-                        resizeDelta = value.translation
+    // MARK: - Ресайз за кромки и углы
+
+    private func resizeHandles(width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: 16, height: max(0, height - 44))
+                .offset(x: 0, y: 22)
+                .contentShape(Rectangle())
+                .gesture(resizeGesture(.left))
+            Color.clear
+                .frame(width: 16, height: max(0, height - 44))
+                .offset(x: width - 16, y: 22)
+                .contentShape(Rectangle())
+                .gesture(resizeGesture(.right))
+            Color.clear
+                .frame(width: max(0, width - 44), height: 14)
+                .offset(x: 22, y: 0)
+                .contentShape(Rectangle())
+                .gesture(resizeGesture(.top))
+            Color.clear
+                .frame(width: max(0, width - 44), height: 16)
+                .offset(x: 22, y: height - 16)
+                .contentShape(Rectangle())
+                .gesture(resizeGesture(.bottom))
+
+            cornerHandle(edge: [.left, .top], x: 0, y: 0, showGrip: false)
+            cornerHandle(edge: [.right, .top], x: width - 28, y: 0, showGrip: false)
+            cornerHandle(edge: [.left, .bottom], x: 0, y: height - 28, showGrip: false)
+            cornerHandle(edge: [.right, .bottom], x: width - 28, y: height - 28, showGrip: true)
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+
+    private func cornerHandle(edge: ResizeEdge, x: CGFloat, y: CGFloat, showGrip: Bool) -> some View {
+        ZStack {
+            Color.clear
+            if showGrip {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(.white.opacity(0.5))
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: 28, height: 28)
+        .offset(x: x, y: y)
+        .contentShape(Rectangle())
+        .gesture(resizeGesture(edge))
+    }
+
+    private func resizeGesture(_ edge: ResizeEdge) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !isResizing {
+                    resizeEdge = edge
+                    resizeStartPos = window.position
+                    resizeStartSize = window.size
+                    isResizing = true
+                    resizeTranslation = .zero
+                    if windowManager.focusedWindowID != window.id {
+                        windowManager.focusWindow(id: window.id)
                     }
-                    .onEnded { _ in
-                        guard isResizing else { return }
-                        windowManager.resizeWindow(
-                            id: window.id,
-                            to: CGSize(width: resizeStart.width + resizeDelta.width,
-                                       height: resizeStart.height + resizeDelta.height)
-                        )
-                        resizeDelta = .zero
-                        isResizing = false
-                    }
-            )
+                }
+                resizeTranslation = value.translation
+            }
+            .onEnded { _ in
+                guard isResizing else { return }
+                let frame = resizedFrame(edge: edge, translation: resizeTranslation)
+                windowManager.moveWindow(id: window.id, to: frame.pos)
+                windowManager.resizeWindow(id: window.id, to: frame.size)
+                isResizing = false
+                resizeTranslation = .zero
+            }
     }
 
     // MARK: - Содержимое
@@ -208,11 +285,13 @@ struct WindowContainerView: View {
     }
 }
 
-/// Кнопка окна в стиле Windows: плоская, 46×38, close подсвечивается красным.
+/// Кнопка окна в стиле Windows: плоская, 46×40, иконка видна всегда (без ховер-текста),
+/// close подсвечивается красным только при наведении указателя.
 private struct WindowsTitleButton: View {
     let symbol: String
     let size: CGFloat
     let isClose: Bool
+    let clickID: String
     let action: () -> Void
 
     @State private var hovered: Bool = false
@@ -221,12 +300,13 @@ private struct WindowsTitleButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
-                .foregroundColor(hovered && isClose ? .white : Color.white.opacity(hovered ? 0.95 : 0.72))
-                .frame(width: 46, height: 38)
+                .foregroundColor(isClose && hovered ? .white : Color.white.opacity(0.85))
+                .frame(width: 46, height: 40)
                 .background(hovered ? (isClose ? Color(red: 0.91, green: 0.13, blue: 0.20) : Color.white.opacity(0.14)) : Color.clear)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .clickFrame(id: clickID)
     }
 }

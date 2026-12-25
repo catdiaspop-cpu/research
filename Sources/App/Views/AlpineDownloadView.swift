@@ -39,7 +39,7 @@ struct AlpineDownloadView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Ядро: образ программы")
                 .font(.system(size: 14, weight: .semibold))
-            Text("Загружаем busybox в гостевую память, находим инструкции svc #0 и патчим их в brk — это шаг перед исполнением кода программы.")
+            Text("Осмотр образа: загрузка в гостевую память и патчинг svc→brk (кнопка ниже). Настоящий запуск с исполнением кода — статичный busybox и команда run в терминале.")
                 .font(.system(size: 12))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -51,6 +51,26 @@ struct AlpineDownloadView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.orange)
+            Button(action: { manager.downloadStaticBusybox() }) {
+                Label(manager.staticBusyboxInstalled ? "Статичный BusyBox уже установлен" : "Скачать статичный BusyBox (~640 КБ, для run)",
+                      systemImage: "arrow.down.circle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.bordered)
+            .tint(.green)
+            .disabled(manager.staticBusyboxDownloading || manager.staticBusyboxInstalled)
+            if let text = manager.staticBusyboxText {
+                Text(text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.green)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Проверка в терминале: run /bin/busybox-static ls / — а динамический /bin/busybox запуск пробует через его musl-интерпретатор.")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(Array(kernelLines.enumerated()), id: \.0) { _, line in
                 Text(line)
                     .font(.system(size: 12, design: .monospaced))
