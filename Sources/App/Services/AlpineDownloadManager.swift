@@ -333,6 +333,12 @@ class AlpineDownloadManager: NSObject, ObservableObject {
                         self.extractionBytes = bytes
                     }
                 }
+                let probeCheck = RootFSProbe.inspect(rootfs: destinationURL)
+                guard probeCheck.busyboxLinuxPath != nil else {
+                    let binURL = destinationURL.appendingPathComponent("bin")
+                    let names = (try? FileManager.default.contentsOfDirectory(atPath: binURL.path)) ?? []
+                    throw TarError.message("В распакованном RootFS не найден busybox. В /bin: \(names.prefix(20).joined(separator: ", "))")
+                }
                 try "Alpine \(version) ready\nentries=\(result.entries)\n".write(to: markerURL, atomically: true, encoding: .utf8)
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self else { return }

@@ -72,7 +72,7 @@ struct WindowContainerView: View {
             RoundedRectangle(cornerRadius: cornerRadius)
                 .stroke(isFocused ? Color.white.opacity(0.32) : Color.white.opacity(0.14), lineWidth: 1)
         )
-        .shadow(color: .black.opacity(window.isMaximized ? 0 : (isFocused ? 0.42 : 0.25)),
+        .shadow(color: .black.opacity(window.isMaximized || isDragging || isResizing ? 0 : (isFocused ? 0.42 : 0.25)),
                 radius: isFocused ? 22 : 10, x: 0, y: 8)
         .offset(x: baseX + dragOffset.width, y: baseY + dragOffset.height)
         .overlay(alignment: .bottomTrailing) {
@@ -87,7 +87,8 @@ struct WindowContainerView: View {
 
     @ViewBuilder
     private var panelBackground: some View {
-        if solidPanels {
+        // Во время драга — сплошная подложка: пересчёт материал-блюра каждый кадр даёт дрожание.
+        if solidPanels || isDragging || isResizing {
             Color(red: 0.115, green: 0.115, blue: 0.135)
         } else {
             Rectangle().fill(.ultraThinMaterial)
@@ -113,7 +114,6 @@ struct WindowContainerView: View {
             .contentShape(Rectangle())
             .gesture(windowDragGesture)
             .onTapGesture(count: 2) { windowManager.toggleMaximize(id: window.id) }
-            .onTapGesture { windowManager.focusWindow(id: window.id) }
 
             HStack(spacing: 0) {
                 WindowsTitleButton(symbol: "minus", size: 11, isClose: false) {
@@ -132,7 +132,7 @@ struct WindowContainerView: View {
     }
 
     private var windowDragGesture: some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 2)
             .onChanged { value in
                 guard !window.isMaximized else { return }
                 if !isDragging {
@@ -163,7 +163,7 @@ struct WindowContainerView: View {
             .frame(width: 26, height: 26)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 2)
                     .onChanged { value in
                         if !isResizing {
                             resizeStart = window.size

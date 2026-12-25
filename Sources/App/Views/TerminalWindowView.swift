@@ -336,12 +336,20 @@ struct TerminalWindowView: View {
             }
             return true
         }
-        let rawPath = pathArg.isEmpty ? "/bin/busybox" : pathArg
+        let probePath = RootFSProbe.inspect(rootfs: manager.rootfsDirectory).busyboxLinuxPath
+        let rawPath = pathArg.isEmpty ? (probePath ?? "/bin/busybox") : pathArg
         guard let normalized = vfs.normalize(rawPath, cwd: cwd) else {
             lines.append("load: путь выходит за пределы RootFS")
             return false
         }
         let url = vfs.url(forNormalized: normalized)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let binNames = vfs.list(normalizedPath: "/bin").map { $0.name }
+            lines.append("load: \(normalized) не найден в RootFS (статус Alpine: \(manager.statusText))")
+            lines.append("В /bin сейчас: \(binNames.isEmpty ? "(пусто)" : binNames.prefix(20).joined(separator: ", "))")
+            lines.append("Сначала скачайте и распакуйте Alpine в окне Alpine Linux.")
+            return false
+        }
         do {
             let prog = try ELFLoader.load(fileURL: url)
             loadedProgram = prog

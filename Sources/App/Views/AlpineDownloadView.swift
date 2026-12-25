@@ -68,7 +68,13 @@ struct AlpineDownloadView: View {
     private func loadKernelImage() {
         if manager.probeResult == nil { manager.runProbe() }
         guard let probe = manager.probeResult, let busyboxPath = probe.busyboxLinuxPath else {
-            kernelLines = ["BusyBox не найден в RootFS"]
+            let diagVfs = VirtualFS(root: manager.rootfsDirectory)
+            let names = diagVfs.list(normalizedPath: "/bin").map { $0.name }
+            kernelLines = [
+                "BusyBox не найден в RootFS (статус: \(manager.statusText)).",
+                "В /bin: \(names.isEmpty ? "(пусто — RootFS не распакован?)" : names.prefix(20).joined(separator: ", "))",
+                "Попробуйте скачать Alpine заново кнопкой выше.",
+            ]
             return
         }
         let vfs = VirtualFS(root: manager.rootfsDirectory)

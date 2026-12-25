@@ -8,7 +8,7 @@ struct ContentView: View {
     @AppStorage("showDock") private var showDock: Bool = true
     @AppStorage("openTerminalOnLaunch") private var openTerminalOnLaunch: Bool = false
     @AppStorage("virtualCursor") private var virtualCursor: Bool = true
-    @AppStorage("floatingButtons") private var floatingButtons: Bool = true
+    @AppStorage("floatingButtons") private var floatingButtons: Bool = false
 
     @State private var didInitialOpen: Bool = false
 
@@ -189,7 +189,7 @@ struct VirtualCursorView: View {
             .frame(width: 36, height: 36)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 2)
                     .onChanged { value in
                         if !isDragging {
                             origin = origin ?? defaultOrigin(in: containerSize)
@@ -208,7 +208,7 @@ struct VirtualCursorView: View {
                         isDragging = false
                     }
             )
-            .position(x: position.x + 14, y: position.y + 14)
+            .offset(x: position.x, y: position.y)
             .zIndex(1600)
     }
 }

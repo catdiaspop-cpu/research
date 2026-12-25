@@ -300,6 +300,7 @@ private final class TarSink {
     private var stream: OutputStream?
     private var currentFileURL: URL?
     private var currentModeBits: Int = 0
+    private var currentExpectedSize: Int64 = 0
     private var pendingName: String?
     private var pendingLink: String?
 
@@ -361,7 +362,7 @@ private final class TarSink {
                     padding -= count
                     continue
                 }
-                finishEntryData()
+                try finishEntryData()
             }
         }
     }
@@ -396,6 +397,7 @@ private final class TarSink {
         currentModeBits = Int(Self.numberField(header, offset: 100, length: 8))
         let type = header[156]
         remaining = size
+        currentExpectedSize = size
         padding = size == 0 ? 0 : Int((512 - (size % 512)) % 512)
         memory.removeAll(keepingCapacity: true)
         memoryKind = .none
@@ -428,9 +430,16 @@ private final class TarSink {
                 if fm.fileExists(atPath: url.path) {
                     try? fm.removeItem(at: url)
                 }
-                _ = fm.createFile(atPath: url.path, contents: nil, attributes: nil)
-                let output = OutputStream(url: url, append: false)
-                output?.open()
+                guard fm.createFile(atPath: url.path, contents: nil, attributes: nil) else {
+                    throw TarError.message("Не удалось создать файл при распаковке: \(effectiveName)")
+                }
+                guard let output = OutputStream(url: url, append: false) else {
+                    throw TarError.message("Не удалось открыть файл при распаковке: \(effectiveName)")
+                }
+                output.open()
+                guard output.streamStatus != .error else {
+                    throw TarError.message("Поток записи недоступен: \(effectiveName)")
+                }
                 stream = output
                 currentFileURL = url
                 mode = .file
@@ -456,12 +465,17 @@ private final class TarSink {
         }
     }
 
-    private func finishEntryData() {
+    private func finishEntryData() throws {
         switch mode {
         case .file:
             stream?.close()
             stream = nil
             if let url = currentFileURL {
+                if let attrs = try? fm.attributesOfItem(atPath: url.path),
+                   let actual = attrs[.size] as? NSNumber,
+                   actual.int64Value != currentExpectedSize {
+                    throw TarError.message("Файл записан не полностью: \(url.lastPathComponent) (\(actual.int64Value) из \(currentExpectedSize) байт)")
+                }
                 setPermissions(url, currentModeBits == 0 ? 0o644 : currentModeBits)
             }
             currentFileURL = nil
@@ -486,6 +500,7 @@ private final class TarSink {
         memoryKind = .none
         remaining = 0
         padding = 0
+        currentExpectedSize = 0
         mode = .header
     }
 
@@ -511,6 +526,14 @@ private final class TarSink {
     }
 
     private func ensureDirectory(_ url: URL) {
+        // Симлинк на каталог: создаём целевой каталог, а не каталог по пути симлинка.
+        if let target = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+            let targetURL: URL = target.hasPrefix("/")
+                ? URL(fileURLWithPath: target)
+                : url.deletingLastPathComponent().appendingPathComponent(target)
+            try? fm.createDirectory(at: targetURL.standardizedFileURL, withIntermediateDirectories: true, attributes: nil)
+            return
+        }
         if fm.fileExists(atPath: url.path) {
             var isDir: ObjCBool = false
             if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {

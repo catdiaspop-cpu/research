@@ -310,24 +310,36 @@ enum RootFSProbe {
             }
         }
 
+        func resolvedPath(_ normalized: String) -> String {
+            var current = normalized
+            for _ in 0..<8 {
+                let linkURL = vfs.url(forNormalized: current)
+                guard let target = try? fm.destinationOfSymbolicLink(atPath: linkURL.path) else { break }
+                let dir = (current as NSString).deletingLastPathComponent
+                let base = dir.isEmpty ? "/" : dir
+                guard let next = vfs.normalize(target, cwd: base) else { break }
+                current = next
+            }
+            return current
+        }
         var busyboxPath: String?
-        for candidate in ["/bin/busybox", "/usr/bin/busybox", "/bin/sh"] {
+        for candidate in ["/bin/busybox", "/usr/bin/busybox", "/bin/sh", "/usr/bin/sh", "/sbin/busybox", "/usr/sbin/busybox"] {
             if vfs.exists(normalizedPath: candidate) {
-                busyboxPath = candidate
+                busyboxPath = resolvedPath(candidate)
                 break
+            }
+        }
+        if busyboxPath == nil {
+            for dir in ["/bin", "/usr/bin", "/sbin", "/usr/sbin"] {
+                if let hit = vfs.list(normalizedPath: dir).first(where: { $0.name == "busybox" }) {
+                    busyboxPath = resolvedPath(hit.normalizedPath)
+                    break
+                }
             }
         }
         var busyboxELF: ELFInfo?
         if let path = busyboxPath {
             busyboxELF = ELFParser.parseFile(at: vfs.url(forNormalized: path))
-            // busybox может быть симлинком на sh и наоборот — пробуем вторую сторону
-            if busyboxELF == nil {
-                let alternative = path == "/bin/sh" ? "/bin/busybox" : "/bin/sh"
-                if vfs.exists(normalizedPath: alternative) {
-                    busyboxPath = alternative
-                    busyboxELF = ELFParser.parseFile(at: vfs.url(forNormalized: alternative))
-                }
-            }
         }
 
         let interpreter = busyboxELF?.interpreter

@@ -50,7 +50,7 @@ struct SettingsWindowView: View {
 
     // Ввод
     @AppStorage("virtualCursor") private var virtualCursor: Bool = true
-    @AppStorage("floatingButtons") private var floatingButtons: Bool = true
+    @AppStorage("floatingButtons") private var floatingButtons: Bool = false
     @AppStorage("keyboardMode") private var keyboardMode: String = "Обычная"
     @AppStorage("cursorSensitivity") private var cursorSensitivity: Double = 1.0
 
