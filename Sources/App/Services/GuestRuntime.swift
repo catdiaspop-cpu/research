@@ -930,7 +930,7 @@ final class SyscallDispatcher {
     private func sysGetgroups(size: Int, listPtr: UInt64) -> SyscallOutcome {
         if size == 0 { return ok(1) }
         guard size >= 1 else { return fail(22) }
-        let gidValue = UInt32(bitPattern: Darwin.getgid())
+        let gidValue: UInt32 = Darwin.getgid()
         var bytes: [UInt8] = []
         for i in 0..<4 {
             bytes.append(UInt8((gidValue >> UInt32(i * 8)) & 0xFF))
