@@ -2,6 +2,7 @@
 #include "BridgingHeader.h"
 
 #include <string.h>
+#include <stdio.h>
 #include <signal.h>
 #include <setjmp.h>
 #include <stdlib.h>
